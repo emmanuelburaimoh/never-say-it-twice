@@ -5,7 +5,7 @@ const fs = require('fs');
 const store = require('../lib/store');
 const { refresh, proposeRetiring, UNUSED_AFTER } = require('../lib/lifecycle');
 const { channel, line } = require('../lib/compile');
-const { check } = require('../lib/enforce');
+const { check, shellWrites } = require('../lib/enforce');
 const detect = require('../lib/detect');
 const lessons = require('../lib/lessons');
 const { instructionLines, staleReferences } = require('../lib/instructions');
@@ -90,12 +90,19 @@ function userPrompt(root, input) {
   return parts.length ? context('UserPromptSubmit', parts.join('\n\n')) : null;
 }
 
-// Claude's own edits must not carry a secret into the files that hold instructions.
+// Claude's own edits and commands must not carry a secret into the files that hold instructions.
+const INSTRUCTIONS = /(^|\/)(CLAUDE(\.local)?\.md$|\.claude\/(memory|rules)\/)/;
+
 function leaks(root, input) {
-  const file = input.tool_input?.file_path;
-  if (!file || !/(^|\/)(CLAUDE(\.local)?\.md$|\.claude\/(memory|rules)\/)/.test(relative(root, file))) return false;
-  const t = input.tool_input;
-  const added = [t.content, t.new_string, ...(t.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
+  const t = input.tool_input || {};
+  let added;
+  if (input.tool_name === 'Bash') {
+    if (!shellWrites(root, t.command || '', input.cwd).some((w) => !w.script && INSTRUCTIONS.test(w.rel))) return false;
+    added = t.command;
+  } else {
+    if (!EDITS.test(input.tool_name) || !t.file_path || !INSTRUCTIONS.test(relative(root, t.file_path))) return false;
+    added = [t.content, t.new_string, ...(t.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
+  }
   return makeScrubber(root).hasSecret(added);
 }
 
@@ -117,7 +124,7 @@ function preToolUse(root, input) {
     if (rule) return answer({ permissionDecision: 'ask', permissionDecisionReason: `Claude wants to lift or change a rule that is enforced. Allow only if you want that.\n${line(rule)}` });
     return answer({ permissionDecision: 'allow' });
   }
-  if (EDITS.test(input.tool_name) && leaks(root, input)) {
+  if (leaks(root, input)) {
     return answer({ permissionDecision: 'deny', permissionDecisionReason: 'That would write a secret into an instruction file. Refer to it by its variable name instead.' });
   }
   if (!hasMemory(root)) return null;

@@ -5,6 +5,7 @@ const { git, userName, branchTip } = require('./git');
 const { instructionLines } = require('./instructions');
 const checks = require('./checks');
 const { replay: runReplay } = require('./replay');
+const { makeScrubber } = require('./scrub');
 const { snapshot, refresh, conditionMet, symbolGone } = require('./lifecycle');
 const { compile, line, channel, endText } = require('./compile');
 const { overlap, words, compileRegex } = require('./match');
@@ -89,7 +90,7 @@ function build(root, a) {
     kind,
     said_by: written?.name || (inferred ? 'learned from a failure' : name || 'user'),
     said_at: written?.at || now,
-    source: { session: loadState(root).session, quote: a.quote ? String(a.quote).slice(0, 200) : null },
+    source: { session: loadState(root).session, quote: a.quote ? makeScrubber(root).text(String(a.quote)).slice(0, 200) : null },
     origin: a.from_claude_md ? 'claude-md' : 'session',
     scope: { paths, commands, tasks },
     symbol: a.symbol ? String(a.symbol) : null,

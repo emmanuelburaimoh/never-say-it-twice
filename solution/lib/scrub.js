@@ -19,6 +19,12 @@ const PATTERNS = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
   /\bnpm_[A-Za-z0-9]{20,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{30,}/g,
+  /\bwhsec_[A-Za-z0-9+/=_-]{16,}/g,
+  /\b[srp]k_(live|test)_[A-Za-z0-9]{16,}/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g,
+  // Resend: has a capital or a digit, which a snake_case name starting re_ does not.
+  /\bre_(?=[a-z_]*[A-Z0-9])[A-Za-z0-9_]{20,}/g,
   /\bxox[abprs]-[A-Za-z0-9-]{8,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g,
   /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@'"]+:[^/\s@'"]+@[^\s'"]*/gi,
@@ -96,6 +102,14 @@ function remover(value) {
   return (s) => s.replace(re, MARK);
 }
 
+// "admin / Tr0ub4dor", "login: jane / hunter2": keep the name, drop the password.
+const LOGINS = [
+  /\b((?:admin|administrator|root|user|username)\s*\/\s*)(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/gi,
+  /\b((?:log ?in|sign ?in|credentials)\b[^\n/]{0,40}?[\w.@+-]+\s*\/\s*)(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/gi,
+];
+// Long hex is a key unless git knows it as a commit or file of this project.
+const HEX = /(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])/g;
+
 function looksRandom(t) {
   // Identifiers like OAuth2TokenHandler have a digit or two; random keys have several, scattered.
   return t.length >= 24 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/\d+/g) || []).length >= 3;
@@ -119,6 +133,8 @@ function makeScrubber(root, env = process.env) {
       /((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*["']?\s*(?:is\b|=|:)\s*["']?)([^\s"',;]{4,})/gi,
       // "$DB_PASS" and "process.env.TOKEN" name a secret without being one.
       (all, label, v) => (/[\d!@#$%^&*+=]/.test(v) && v !== MARK && !/^(\$|<|process\.env|os\.environ|env\.|ENV\[)/.test(v) ? label + MARK : all));
+    for (const re of LOGINS) out = out.replace(re, (all, label, v) => (v === MARK ? all : label + MARK));
+    out = out.replace(HEX, (t) => (git(root, ['cat-file', '-t', t]).length ? t : MARK));
     return out.replace(/[A-Za-z0-9_+=-]{24,}/g, (t) => (looksRandom(t) ? MARK : t));
   };
   const text = (s) => {

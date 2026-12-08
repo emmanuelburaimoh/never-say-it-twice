@@ -106,6 +106,11 @@ function saveRule(root, rule) {
   for (const [field, keys] of [['guard', ['command_regex', 'content_regex', 'paths']], ['scope', ['commands', 'paths']]]) {
     for (const key of keys) if (rule[field]?.[key]) clean[field][key] = exact(rule[field][key]);
   }
+  // The plugin's own hashes: lifecycle checks compare against them.
+  const hash = (v) => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v);
+  if (hash(rule.base)) clean.base = rule.base;
+  if (hash(rule.ends_when?.tip)) clean.ends_when.tip = rule.ends_when.tip;
+  (rule.anchors || []).forEach((a, i) => { if (hash(a?.sha)) clean.anchors[i].sha = a.sha; });
   const file = rule.file || `${clean.id}-${slug(clean.statement) || 'rule'}.md`;
   const body = Object.entries(clean).map(([k, v]) => `${k}: ${JSON.stringify(v === undefined ? null : v)}`).join('\n');
   writeAtomic(path.join(rulesDir(root), file), `---\n${body}\n---\n`);

@@ -79,3 +79,51 @@ test('more ways of writing a protected file from the shell are caught', () => {
   for (const command of caught) assert.equal(breaks(p.root, rule, 'Bash', { command }), true, command);
   for (const command of harmless) assert.equal(breaks(p.root, rule, 'Bash', { command }), false, command);
 });
+
+// Built at run time, so this file holds nothing that looks like a real key.
+const fake = (...parts) => parts.join('');
+const letters = 'abcDEFghijKLmnopQRstuvwxYZabcdEFgh';
+
+test('more key formats and login pairs are redacted, commit ids are not', () => {
+  const p = site();
+  const { makeScrubber } = require(path.join(plugin, 'lib', 'scrub'));
+  const scrub = makeScrubber(p.root, {});
+  const secrets = [
+    fake('whsec', '_', letters), fake('AI', 'za', letters, 'xyz'), fake('SG', '.', letters.slice(0, 22), '.', letters), fake('re', '_', letters),
+    fake('sk', '_live_', letters), fake('9f86d081884c7d65', '9a2feaa0c55ad015a3bf4f1b'),
+  ];
+  for (const s of secrets) assert.equal(scrub.text(`use ${s} for it`), 'use [redacted] for it', s);
+  assert.equal(scrub.text('log in with admin / Tr0ub4dor&3 please'), 'log in with admin / [redacted] please');
+  assert.equal(scrub.text('login: jane@x.io / hunter2horse'), 'login: jane@x.io / [redacted]');
+  const sha = p.git('rev-parse', 'HEAD').trim();
+  for (const text of [`fixed in ${sha}`, 'open admin / settings', 'call re_compile_the_pattern_once_here']) assert.equal(scrub.text(text), text);
+});
+
+test('a quote is scrubbed before it is cut', () => {
+  const p = site();
+  const token = fake('ghp', '_', letters, '12');
+  tools.remember(p.root, { statement: 'Use the CI account', quote: `${'x'.repeat(179)} ${token}` });
+  assert.doesNotMatch(p.read('.claude/memory/rules/R001-use-the-ci-account.md'), /ghp_/);
+});
+
+test('hashes the plugin keeps for itself survive scrubbing', () => {
+  const p = site();
+  p.git('checkout', '-qb', 'redesign');
+  p.write('docs/a.md', 'new\n');
+  p.commit('redesign');
+  p.git('checkout', '-q', 'main');
+  p.write('src/components/Button.tsx', 'not committed\n');
+  tools.remember(p.root, { statement: 'Leave the button', paths: ['src/components/**'], ends_when: { type: 'branch_merged', value: 'redesign' } });
+  const [rule] = readRules(p.root);
+  for (const hash of [rule.base, rule.ends_when.tip, rule.anchors[0].sha]) assert.match(hash, /^[0-9a-f]{40}$/);
+});
+
+test('a shell command cannot put a secret into the instructions', () => {
+  const p = site();
+  const token = fake('ghp', '_', letters, '12');
+  for (const command of [`echo "token ${token}" >> CLAUDE.md`, `printf '%s' ${token} | tee -a .claude/rules/x.md`, `cat <<EOF >> CLAUDE.md\n${token}\nEOF`]) {
+    assert.equal(p.pre('Bash', { command }).permissionDecision, 'deny', command);
+  }
+  assert.deepEqual(p.pre('Bash', { command: `echo ${token} > /dev/null` }), {});
+  assert.deepEqual(p.pre('Bash', { command: 'echo "use $GH_TOKEN" >> CLAUDE.md' }), {});
+});
