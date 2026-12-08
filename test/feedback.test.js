@@ -127,3 +127,32 @@ test('a shell command cannot put a secret into the instructions', () => {
   assert.deepEqual(p.pre('Bash', { command: `echo ${token} > /dev/null` }), {});
   assert.deepEqual(p.pre('Bash', { command: 'echo "use $GH_TOKEN" >> CLAUDE.md' }), {});
 });
+
+// Fail one command, then run another; return what the plugin tells Claude.
+function failThenWork(fails, error, works) {
+  const p = site();
+  p.hook('SessionStart');
+  p.hook('PostToolUseFailure', { tool_name: 'Bash', tool_input: { command: fails }, error: `Exit code 1\n${error}` });
+  return { p, said: p.context(p.hook('PostToolUse', { tool_name: 'Bash', tool_input: { command: works } })) };
+}
+
+test('lessons are noticed when the working command looks different', () => {
+  const pairs = [
+    ['npm run typecheck', 'src/a.ts(1,1): error TS2304', 'npx tsc --noEmit'],
+    ['npm run typecheck', 'npm error Missing script: "typecheck"', 'npx tsc --noEmit'],
+    ['python scripts/seed.py', 'zsh: command not found: python', 'python3 scripts/seed.py'],
+    ['docker-compose up -d', 'bash: docker-compose: command not found', 'docker compose up -d'],
+    ['pytest -q', 'zsh: command not found: pytest', 'poetry run pytest -q'],
+    ['npm run unit', 'npm error Missing script: "unit"', 'npm run spec'],
+  ];
+  for (const [fails, error, works] of pairs) assert.match(failThenWork(fails, error, works).said, /failed and .* worked/, fails);
+  assert.match(failThenWork(pairs[2][0], pairs[2][1], pairs[2][2]).said, /"from": "python", "to": "python3"/);
+  assert.match(failThenWork(pairs[3][0], pairs[3][1], pairs[3][2]).said, /"from": "docker-compose", "to": "docker compose"/);
+});
+
+test('unrelated successes are not lessons, and no output is kept', () => {
+  assert.equal(failThenWork('python scripts/seed.py', 'zsh: command not found: python', 'npm run build').said, '');
+  assert.equal(failThenWork('node a.js', 'TypeError: x is not a function', 'npm run lint').said, '');
+  const { p } = failThenWork('make deploy', 'zsh: command not found: make-marker-output', 'git status');
+  assert.doesNotMatch(p.read('.claude/memory/.state/state.json'), /marker-output/);
+});

@@ -148,7 +148,7 @@ function postToolUse(root, input) {
 }
 
 function postToolUseFailure(root, input) {
-  if (input.tool_name === 'Bash' && !input.is_interrupt) lessons.failed(root, input.tool_input.command);
+  if (input.tool_name === 'Bash' && !input.is_interrupt) lessons.failed(root, input.tool_input.command, input.error);
   return null;
 }
 
