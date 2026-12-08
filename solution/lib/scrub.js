@@ -5,9 +5,12 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const MARK = '[redacted]';
-const SECRET_NAME = /(key|token|secret|passw|pwd|credential|auth|private|dsn|database_url|connection)/i;
-const BORING = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|development|production|staging|test|debug|info|warn|error|\d{1,6})$/i;
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'vendor', '.next', 'target']);
+const SECRET_NAME = /(key|token|secret|pass|pwd|credential|auth|private|dsn|salt|jwt|database_url|conn(ection)?_?str)/i;
+// Values that say nothing: switches, drivers and placeholder words.
+const BORING = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|staging|local|test|debug|info|warn|error|password|secret|changeme|default|root|admin|user|mysql|postgres|postgresql|sqlite|redis|mongodb|smtp|file|sync|stack|daily|database)$/i;
+// Set by the shell, not secrets, even when an .env repeats them.
+const SHELL = /^(PWD|OLDPWD|HOME|PATH|SHELL|USER)$/;
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'vendor', '.next', 'target', 'venv', '.venv', 'Pods']);
 
 const PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -29,42 +32,65 @@ function envFiles(dir, depth, out) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (depth > 0 && !SKIP_DIRS.has(e.name)) envFiles(p, depth - 1, out);
-    } else if (/^\.env($|\.)|\.env$/.test(e.name) && !/\.(example|sample|template)$/.test(e.name)) {
+    } else if (/^\.env(rc)?($|\.)|\.env$/.test(e.name) && !/\.(example|sample|template)$/.test(e.name)) {
       out.push(p);
     }
   }
   return out;
 }
 
-// Words that are visibly part of the project (folder, file and branch names) are not secrets.
-function projectNames(root) {
+const git = (root, args) => {
   try {
-    const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
-    const names = new Set([path.basename(root)]);
-    for (const p of `${run(['ls-files'])}\n${run(['branch', '--format=%(refname:short)'])}`.split('\n')) {
-      for (const part of p.split('/')) { names.add(part); names.add(part.replace(/\.[^.]+$/, '')); }
-    }
-    return names;
-  } catch { return new Set(); }
+    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 1 << 26 }).split('\n').filter(Boolean);
+  } catch { return []; }
+};
+
+// Files and folders that really exist: naming one is not leaking a secret.
+function projectPaths(root) {
+  const paths = new Set();
+  for (const file of git(root, ['ls-files', '-co', '--exclude-standard'])) {
+    const parts = file.split('/');
+    for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join('/'));
+  }
+  return paths;
 }
 
-function knownValues(root, env = process.env) {
+// Words that are visibly part of the project (folder, file and branch names) are not secrets.
+function projectNames(root, paths) {
+  const names = new Set([path.basename(root)]);
+  for (const p of [...paths, ...git(root, ['branch', '--format=%(refname:short)'])]) {
+    for (const part of p.split('/')) { names.add(part); names.add(part.replace(/\.[^.]+$/, '')); }
+  }
+  return names;
+}
+
+function knownValues(root, env, paths) {
   const values = new Set();
   let names;
   const add = (name, raw) => {
-    const v = String(raw).trim().replace(/^(['"])(.*)\1$/, '$2');
-    if (!v || BORING.test(v)) return;
+    const v = String(raw).trim();
+    if (!v || SHELL.test(name) || BORING.test(v)) return;
     if (SECRET_NAME.test(name)) { if (v.length >= 4) values.add(v); return; }
-    if (v.length >= 8 && !(names ||= projectNames(root)).has(v)) values.add(v);
+    if (v.length >= 8 && !/^\d{1,6}$/.test(v) && !(names ||= projectNames(root, paths())).has(v)) values.add(v);
   };
-  for (const file of envFiles(root, 3, [])) {
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*?)\s*$/);
-      if (m) add(m[1], m[2].replace(/\s+#.*$/, ''));
+  // A value may be quoted over several lines, as private keys often are.
+  const assignment = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*[=:][ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\n]*))/gm;
+  for (const file of envFiles(root, 5, [])) {
+    for (const m of fs.readFileSync(file, 'utf8').matchAll(assignment)) {
+      const value = m[2] ?? m[3] ?? m[4].replace(/\s+#.*$/, '');
+      add(m[1], value);
+      for (const part of value.split(/\n|\\n/)) if (part !== value && part.length >= 16 && !part.startsWith('-----')) add(m[1], part);
     }
   }
   for (const [name, v] of Object.entries(env)) if (v && SECRET_NAME.test(name) && !/author/i.test(name) && !/^\//.test(v)) add(name, v);
   return [...values].sort((a, b) => b.length - a.length);
+}
+
+// A plain word is only removed where it stands alone, not inside a longer word.
+function remover(value) {
+  if (!/^[A-Za-z]+$/.test(value) && !/^\d+$/.test(value)) return (s) => s.split(value).join(MARK);
+  const re = new RegExp(`(?<![A-Za-z0-9])${value}(?![A-Za-z0-9])`, 'g');
+  return (s) => s.replace(re, MARK);
 }
 
 function looksRandom(t) {
@@ -72,17 +98,32 @@ function looksRandom(t) {
   return t.length >= 24 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/\d+/g) || []).length >= 3;
 }
 
-function makeScrubber(root, env) {
-  const values = knownValues(root, env);
-  const text = (s) => {
-    let out = String(s);
-    for (const v of values) out = out.split(v).join(MARK);
+function makeScrubber(root, env = process.env) {
+  let cache;
+  const paths = () => (cache ||= projectPaths(root));
+  const removers = knownValues(root, env, paths).map(remover);
+  const redact = (s) => {
+    let out = s;
+    for (const remove of removers) out = remove(out);
     for (const re of PATTERNS) out = out.replace(re, MARK);
     // "password is hunter2", "API_KEY=abc123": keep the label, drop the value.
     out = out.replace(
       /((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*["']?\s*(?:is\b|=|:)\s*["']?)([^\s"',;]{4,})/gi,
       (all, label, v) => (/[\d!@#$%^&*+=]/.test(v) && v !== MARK ? label + MARK : all));
     return out.replace(/[A-Za-z0-9_+=-]{24,}/g, (t) => (looksRandom(t) ? MARK : t));
+  };
+  const text = (s) => {
+    const input = String(s);
+    if (redact(input) === input) return input;
+    // Set existing paths and globs aside, redact the rest, then put them back.
+    const kept = [];
+    const masked = input.replace(/[^\s"'`,;()=:]+/g, (token) => {
+      const bare = token.replace(/\/?\*.*$/, '').replace(/[./]+$/, '');
+      if (!/[./]/.test(token) || !paths().has(bare)) return token;
+      kept.push(token);
+      return `\u0000${kept.length - 1}\u0000`;
+    });
+    return redact(masked).replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]);
   };
   const deep = (v) => {
     if (typeof v === 'string') return text(v);

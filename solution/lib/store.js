@@ -53,6 +53,25 @@ function updateState(root, fn) {
   });
 }
 
+// Rule files arrive with the repository and may be hand-edited: never trust their shape.
+function sanitize(rule) {
+  if (!/^R\d{1,6}$/.test(rule.id) || typeof rule.statement !== 'string' || !rule.statement) return null;
+  const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  const scope = obj(rule.scope) || {};
+  rule.scope = { paths: strings(scope.paths), commands: strings(scope.commands), tasks: strings(scope.tasks) };
+  rule.guard = obj(rule.guard);
+  if (rule.guard && 'paths' in rule.guard) rule.guard.paths = strings(rule.guard.paths);
+  rule.anchors = (Array.isArray(rule.anchors) ? rule.anchors : []).filter((a) => typeof a?.path === 'string');
+  rule.ends_when = obj(rule.ends_when);
+  if (rule.ends_when && rule.ends_when.value != null) rule.ends_when.value = String(rule.ends_when.value);
+  rule.rewrite = obj(rule.rewrite);
+  rule.source = obj(rule.source);
+  rule.why = typeof rule.why === 'string' ? rule.why : null;
+  rule.status = typeof rule.status === 'string' ? rule.status : 'active';
+  return rule;
+}
+
 // Frontmatter lines are `key: <JSON>`, which is also valid YAML.
 function parseRule(text) {
   const m = text.match(/^---\n([\s\S]*?)\n---/);
@@ -63,7 +82,7 @@ function parseRule(text) {
     if (!kv) continue;
     try { rule[kv[1]] = JSON.parse(kv[2]); } catch { rule[kv[1]] = kv[2]; }
   }
-  return rule.id && rule.statement ? rule : null;
+  return sanitize(rule);
 }
 
 function readRules(root) {

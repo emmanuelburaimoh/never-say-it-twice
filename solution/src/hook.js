@@ -2,7 +2,6 @@
 'use strict';
 // One entry point for every hook. A bug here must never break the session, so errors exit 0.
 const fs = require('fs');
-const path = require('path');
 const store = require('../lib/store');
 const { refresh, proposeRetiring, UNUSED_AFTER } = require('../lib/lifecycle');
 const { channel, line } = require('../lib/compile');
@@ -11,6 +10,7 @@ const detect = require('../lib/detect');
 const lessons = require('../lib/lessons');
 const { instructionLines, staleReferences } = require('../lib/instructions');
 const { makeScrubber } = require('../lib/scrub');
+const { findRoot } = require('../lib/root');
 const { matchesAny, relative, words } = require('../lib/match');
 
 const TOOL = 'mcp__plugin_never-say-it-twice_mem__';
@@ -172,7 +172,7 @@ const HANDLERS = {
 
 function main() {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const root = path.resolve(process.env.CLAUDE_PROJECT_DIR || input.cwd);
+  const root = findRoot(process.env.CLAUDE_PROJECT_DIR || input.cwd);
   const out = HANDLERS[input.hook_event_name]?.(root, input);
   if (out) process.stdout.write(JSON.stringify(out));
 }

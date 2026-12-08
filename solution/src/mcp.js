@@ -4,7 +4,7 @@
 const readline = require('readline');
 const tools = require('../lib/tools');
 
-const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const root = require('../lib/root').findRoot(process.env.CLAUDE_PROJECT_DIR || process.cwd());
 const str = (description) => ({ type: 'string', description });
 const strs = (description) => ({ type: 'array', items: { type: 'string' }, description });
 const guard = {
@@ -58,7 +58,7 @@ const send = (id, body) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.
 readline.createInterface({ input: process.stdin }).on('line', async (raw) => {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
-  const { id, method, params } = msg;
+  const { id, method, params = {} } = msg || {};
   if (id === undefined) return;
   if (method === 'initialize') {
     send(id, { result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'mem', version: '0.1.0' } } });
@@ -66,7 +66,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (raw) => {
     send(id, { result: { tools: Object.entries(TOOLS).map(([name, [description, inputSchema]]) => ({ name, description, inputSchema })) } });
   } else if (method === 'tools/call') {
     try {
-      if (!TOOLS[params.name]) throw new Error(`Unknown tool ${params.name}`);
+      if (!Object.hasOwn(TOOLS, params.name)) throw new Error(`Unknown tool ${params.name}`);
       send(id, { result: { content: [{ type: 'text', text: await tools[params.name](root, params.arguments || {}) }] } });
     } catch (err) {
       send(id, { result: { content: [{ type: 'text', text: err.message }], isError: true } });

@@ -40,6 +40,10 @@ function overlap(a, b) {
   return { shared, ratio: shared / (new Set([...x, ...y]).size || 1) };
 }
 
-const compileRegex = (s) => { try { return s ? new RegExp(s, 'm') : null; } catch { return null; } };
+// A repeated group that itself repeats, as in (a+)+, can take forever on the wrong input.
+const RUNAWAY = /\([^()]*(?:[+*]|\{\d+,\d*\})[^()]*\)(?:[+*]|\{\d+,)/;
+const compileRegex = (s) => {
+  try { return s && s.length <= 300 && !RUNAWAY.test(s) ? new RegExp(s, 'm') : null; } catch { return null; }
+};
 
 module.exports = { globToRegex, matchesAny, relative, words, overlap, compileRegex };

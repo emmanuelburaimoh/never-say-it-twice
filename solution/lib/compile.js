@@ -34,7 +34,8 @@ function line(rule) {
   const parts = [rule.statement.replace(/\s+/g, ' ').replace(/\.$/, '') + '.'];
   if (rule.why) parts.push(`Why: ${rule.why.replace(/\s+/g, ' ').replace(/\.$/, '')}.`);
   const meta = [rule.id, rule.said_by, String(rule.said_at).slice(0, 10), endText(rule.ends_when)].filter(Boolean);
-  return `${parts.join(' ')} (${meta.join(', ')})`;
+  // A rule's own words must not be able to open or close our block.
+  return `${parts.join(' ')} (${meta.join(', ')})`.replace(/<!--|-->/g, '').replace(/\s+/g, ' ');
 }
 
 function compileClaudeMd(root, rules) {

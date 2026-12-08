@@ -4,22 +4,32 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { createHash } = require('crypto');
-const { git, head, branchTip, mainRefs, isAncestor, renamedTo } = require('./git');
+const { git, head, branchTip, mainRefs, isAncestor, renamedTo, currentBranch } = require('./git');
 const { readRules, saveRule, loadState, updateState } = require('./store');
 const { globToRegex } = require('./match');
 const { compile, endText, channel } = require('./compile');
 
-const lineCount = (root, p) => { try { return fs.readFileSync(path.resolve(root, p), 'utf8').split('\n').length; } catch { return 0; } };
 // Exit status 1 means "no match"; any other failure must not end a rule.
 const symbolGone = (root, symbol) => head(root) !== null && spawnSync('git',
   ['grep', '-qwF', '--untracked', '-e', symbol, '--', '.', ':!.claude', ':!CLAUDE.md'], { cwd: root, timeout: 5000 }).status === 1;
-// The same id git gives a file, without starting a process per file.
+// Sizes are compared first: reading every watched file on every prompt is too slow.
+const MAX_HASH = 5e6;
+const sizeOf = (root, p) => { try { return fs.statSync(path.resolve(root, p)).size; } catch { return -1; } };
 const hashOf = (root, p) => {
   try {
+    if (sizeOf(root, p) > MAX_HASH) return null;
     const body = fs.readFileSync(path.resolve(root, p));
     return createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
   } catch { return null; }
 };
+
+// An identical file that was not there when the rule was made. Empty files are all alike.
+function twinOf(root, anchor, base) {
+  if (!anchor.sha || !(anchor.size > 0)) return null;
+  const found = trackedFiles(root).filter((f) => sizeOf(root, f) === anchor.size && hashOf(root, f) === anchor.sha
+    && !(base && git(root, 'cat-file', '-e', `${base}:${f}`) !== null));
+  return found.find((f) => path.basename(f) === path.basename(anchor.path)) || (found.length === 1 ? found[0] : null);
+}
 
 const exists = (root, p) => fs.existsSync(path.resolve(root, p));
 
@@ -32,21 +42,32 @@ function trackedFiles(root) {
 function snapshot(root, rule) {
   const globs = rule.scope?.paths || [];
   const matchers = globs.map(globToRegex);
-  rule.anchors = trackedFiles(root).filter((f) => matchers.some((m) => m.test(f))).slice(0, 8).map((p) => ({ path: p, sha: hashOf(root, p), lines: lineCount(root, p) }));
+  rule.anchors = trackedFiles(root).filter((f) => matchers.some((m) => m.test(f))).slice(0, 8).map((p) => ({ path: p, sha: hashOf(root, p), size: sizeOf(root, p) }));
   rule.base = head(root);
   if (rule.ends_when?.type === 'branch_merged') {
     const tip = branchTip(root, rule.ends_when.value);
-    rule.ends_when.seen_unmerged = Boolean(tip) && !mainRefs(root, rule.ends_when.value).some((m) => isAncestor(root, tip, m));
+    rule.ends_when.into = currentBranch(root);
+    rule.ends_when.seen_unmerged = Boolean(tip) && !mainRefs(root, rule.ends_when.value, rule.ends_when.into).some((m) => isAncestor(root, tip, m));
     if (tip) rule.ends_when.tip = tip;
   }
   return rule;
+}
+
+// Squash and rebase merges leave the branch tip unreachable, so compare what it changed.
+function landed(root, tip, ref) {
+  const base = git(root, 'merge-base', ref, tip);
+  if (!base || base === tip) return false;
+  const picked = git(root, 'cherry', ref, tip);
+  if (picked && picked.split('\n').every((l) => l.startsWith('-'))) return true;
+  const files = (git(root, 'diff', '--name-only', base, tip) || '').split('\n').filter(Boolean);
+  return files.length > 0 && files.length <= 500 && git(root, 'diff', '--name-only', tip, ref, '--', ...files) === '';
 }
 
 function branchMerged(root, rule) {
   const e = rule.ends_when;
   const current = branchTip(root, e.value);
   const tip = current || e.tip;
-  const refs = mainRefs(root, e.value);
+  const refs = mainRefs(root, e.value, e.into);
   const merged = Boolean(tip) && refs.some((m) => isAncestor(root, tip, m));
   let changed = false;
   if (current && current !== e.tip) { e.tip = current; changed = true; }
@@ -55,7 +76,8 @@ function branchMerged(root, rule) {
   const name = e.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const mergeCommit = rule.base && refs.some((m) => git(root, 'log', '--merges', '-E', '--format=%h',
     `--grep=(branch '|from [^ ]+/)${name}('| |$)`, `${rule.base}..${m}`));
-  return { done: (merged && e.seen_unmerged) || Boolean(mergeCommit), changed };
+  const squashed = Boolean(tip) && !merged && e.seen_unmerged && refs.some((m) => landed(root, tip, m));
+  return { done: (merged && e.seen_unmerged) || Boolean(mergeCommit) || squashed, changed };
 }
 
 function conditionMet(root, rule, session) {
@@ -66,7 +88,11 @@ function conditionMet(root, rule, session) {
     case 'file_exists': return { done: exists(root, e.value) };
     case 'file_absent': return { done: !exists(root, e.value) };
     case 'symbol_absent': return { done: symbolGone(root, e.value) };
-    case 'date_after': return { done: !Number.isNaN(Date.parse(e.value)) && Date.now() > Date.parse(e.value) + (e.value.length <= 10 ? 86400000 : 0) };
+    case 'date_after': {
+      // A bare date means the end of that day where the person is, not in UTC.
+      const at = Date.parse(e.value.length <= 10 ? `${e.value}T23:59:59.999` : e.value);
+      return { done: !Number.isNaN(at) && Date.now() > at };
+    }
     case 'end_of_session': return { done: Boolean(session && rule.source?.session && rule.source.session !== session) };
     default: return { done: false };
   }
@@ -78,8 +104,7 @@ function followAnchors(root, rule) {
   for (const anchor of rule.anchors || []) {
     if (exists(root, anchor.path)) continue;
     // `git diff -M` misses a plain `mv`, so also look for an identical file.
-    const to = renamedTo(root, rule.base, anchor.path)
-      || (anchor.sha && trackedFiles(root).filter((f) => path.extname(f) === path.extname(anchor.path)).slice(0, 2000).find((f) => hashOf(root, f) === anchor.sha));
+    const to = renamedTo(root, rule.base, anchor.path) || twinOf(root, anchor, rule.base);
     if (to && exists(root, to)) {
       moved.push([anchor.path, to]);
       anchor.path = to;
@@ -125,10 +150,10 @@ function refresh(root, { session } = {}) {
     // A heavily rewritten file may have outgrown the rule: ask once, keep applying it.
     let rewritten = false;
     for (const a of rule.anchors || []) {
-      const now = a.lines >= 20 && exists(root, a.path) ? lineCount(root, a.path) : 0;
-      if (!now || Math.abs(now - a.lines) / a.lines <= 0.5) continue;
+      const now = a.size >= 800 ? sizeOf(root, a.path) : -1;
+      if (now < 0 || Math.abs(now - a.size) / a.size <= 0.5) continue;
       notes.push(`${rule.id}: ${a.path} has changed a lot since "${rule.statement}" was agreed. Check it still holds.`);
-      Object.assign(a, { lines: now, sha: hashOf(root, a.path) });
+      Object.assign(a, { size: now, sha: hashOf(root, a.path) });
       rewritten = true;
     }
     if (allGone) {

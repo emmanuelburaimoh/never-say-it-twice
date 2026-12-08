@@ -21,9 +21,17 @@ function segments(command) {
 
 // The files a shell segment would change: redirect targets, and arguments of commands that write.
 function written(segment) {
-  const unquote = (t) => t.replace(/^['"]|['"]$/g, '');
-  const targets = [...segment.replace(/'[^']*'|"[^"]*"/g, (q) => q.replace(/>/g, ' ')).matchAll(/>{1,2}\s*([^\s&>]+)/g)].map((m) => m[1]);
-  const args = segment.replace(/\d?>{1,2}\s*&?[^\s]+/g, '').split(/\s+/);
+  const unquote = (t) => t.replace(/["']/g, '').replace(/\\(.)/g, '$1');
+  // Words as the shell would see them: quotes and backslashes keep spaces together.
+  const words = (s) => s.match(/(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\])+/g) || [];
+  const tokens = words(segment);
+  const targets = [], args = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const redirect = tokens[i].match(/^\d?>{1,2}(.*)$/) || tokens[i].match(/^[^"']*?>{1,2}(.*)$/);
+    if (!redirect) { args.push(tokens[i]); continue; }
+    const target = redirect[1] || tokens[++i] || '';
+    if (!target.startsWith('&')) targets.push(target);
+  }
   if (CHANGES_ARGS.test(segment)) targets.push(...args.slice(1));
   else if (args[0] === 'cp') targets.push(args[args.length - 1]);
   return targets.map(unquote).filter((t) => t && !t.startsWith('-'));

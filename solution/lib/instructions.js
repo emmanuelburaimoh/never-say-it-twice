@@ -38,26 +38,39 @@ function packageScripts(root) {
   return scripts;
 }
 
+// Paths that were removed or renamed in recent history, read in one pass.
+function gone(root) {
+  const removed = new Map();
+  const log = git(root, 'log', '-n', '3000', '-M', '--diff-filter=DR', '--name-status', '--format=') || '';
+  for (const entry of log.split('\n')) {
+    const [status, from, to] = entry.split('\t');
+    if (from && !removed.has(from)) removed.set(from, status.startsWith('R') ? to : null);
+  }
+  return removed;
+}
+
 // Backticked paths and package scripts that are no longer there.
 function staleReferences(root) {
   const scripts = packageScripts(root);
   const tracked = (git(root, 'ls-files') || '').split('\n').filter(Boolean);
   const out = [];
+  let removed;
   for (const l of writtenLines(root)) {
     for (const [, ref] of l.text.matchAll(/`([^`]+)`/g)) {
-      const script = ref.match(/^(?:(?:npm|pnpm|yarn|bun) run |(?:pnpm|yarn) )([\w:.-]+)/);
+      // Only `<manager> run <name>` surely names a script: `pnpm x` may be a binary, and flags come first.
+      const script = ref.match(/^(?:npm|pnpm|yarn|bun) run ([A-Za-z][\w:.-]*)/);
       if (script) {
-        const builtin = /^(install|add|remove|test|start|dlx|exec|create|init|why|up|update|upgrade|audit|build|workspace|workspaces|global|link|unlink|publish|pack|outdated|list|ls|store|config|import|rebuild|prune|setup|env|info|version|cache|help)$/.test(script[1]) && !/ run /.test(ref);
-        if (scripts && !builtin && !scripts[script[1]]) out.push({ ...l, ref, problem: `package.json has no "${script[1]}" script` });
+        if (scripts && !scripts[script[1]]) out.push({ ...l, ref, problem: `package.json has no "${script[1]}" script` });
         continue;
       }
       if (!/^[\w@.-]+(\/[\w@.[\]-]+)+\/?$|^[\w-]+\.(js|ts|tsx|jsx|py|go|rs|rb|java|json|ya?ml|toml|md|sh|sql|css|html)$/.test(ref)) continue;
       if (fs.existsSync(path.join(root, ref)) || tracked.some((f) => f === ref || f.endsWith(`/${ref}`) || f.includes(`/${ref.replace(/\/$/, '')}/`))) continue;
-      // Only flag what git knows used to exist, so example names and URLs are left alone.
-      if (!git(root, 'log', '-1', '--format=%h', '--', ref, `*/${ref}`)) continue;
-      const moved = git(root, 'log', '-M', '--diff-filter=R', '--name-status', '--format=', '-50') || '';
-      const to = moved.split('\n').map((x) => x.split('\t')).find((x) => x[1] === ref || x[1]?.endsWith(`/${ref}`));
-      out.push({ ...l, ref, problem: to ? `${ref} moved to ${to[2]}` : `${ref} no longer exists` });
+      // Only flag what git knows used to exist, so example names, package names and URLs are left alone.
+      const bare = ref.replace(/\/$/, '');
+      const hit = [...(removed ||= gone(root))].find(([f]) => f === bare || f.endsWith(`/${bare}`) || f.startsWith(`${bare}/`));
+      if (!hit) continue;
+      const to = (hit[0] === bare || hit[0].endsWith(`/${bare}`)) && hit[1];
+      out.push({ ...l, ref, problem: to ? `${ref} moved to ${to}` : `${ref} no longer exists` });
     }
   }
   return out;

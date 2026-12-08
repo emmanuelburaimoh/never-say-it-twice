@@ -16,9 +16,12 @@ function branchTip(root, branch) {
     || git(root, 'rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`);
 }
 
-function mainRefs(root, except) {
-  const refs = ['main', 'master', 'origin/main', 'origin/master']
-    .filter((r) => r !== except && git(root, 'rev-parse', '--verify', '-q', r));
+// Where work gets merged: the usual integration branches, the remote's default and the branch the rule was made on.
+function mainRefs(root, except, into) {
+  const remoteHead = (git(root, 'symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD') || '').replace(/^origin\//, '');
+  const names = ['main', 'master', 'develop', 'dev', 'staging', remoteHead, into].filter((n) => n && n !== except);
+  const refs = [...new Set(names.flatMap((n) => [n, `origin/${n}`]))]
+    .filter((r) => git(root, 'rev-parse', '--verify', '-q', `${r}^{commit}`));
   return refs.length ? refs : ['HEAD'];
 }
 
@@ -34,4 +37,6 @@ function renamedTo(root, since, file) {
   return null;
 }
 
-module.exports = { git, head, userName, isAncestor, branchTip, mainRefs, renamedTo };
+const currentBranch = (root) => git(root, 'branch', '--show-current') || null;
+
+module.exports = { git, head, userName, isAncestor, branchTip, mainRefs, renamedTo, currentBranch };
