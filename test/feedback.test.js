@@ -209,3 +209,68 @@ test('"until Friday" runs through that Friday, whatever date the model worked ou
   assert.ok(days >= 1 && days <= 7, String(days));
   assert.match(p.context(p.hook('SessionStart')), /Today is (Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day \d{4}-\d{2}-\d{2}/);
 });
+
+// Retest of commit f6f909c.
+test('comment skipping does not hide code that follows a string', () => {
+  const p = site();
+  tools.remember(p.root, { statement: 'No any types', kind: 'prohibition', guard: { content_regex: ':\\s*any\\b' } });
+  const { breaks } = require(path.join(plugin, 'lib', 'enforce'));
+  const [rule] = readRules(p.root);
+  const writes = (content, file = 'a.tsx') => breaks(p.root, rule, 'Write', { file_path: path.join(p.root, file), content });
+  for (const text of [
+    'const a = <input accept="image/*" />;\nconst x: any = 1;', 'const g = "src/*";\nconst x: any = 1;\n/* end */',
+    'const u = "a //b"; const x: any = 1;', "const s = '/*'; const x: any = 1;", 'const t = `/*`;\nconst x: any = 1;',
+    "<p>Don't</p> // can't\nconst x: any = 1;", 'const total = price\n  * (rate as unknown as { r: any }).r;\n/* x */',
+  ]) assert.equal(writes(text), true, text);
+  for (const text of ['// note: any', 'const a = 1; // ratio: any', '/* returns: any */\nconst a = 1;', 'x = 1  # note: any']) {
+    assert.equal(writes(text, text.startsWith('x') ? 'a.py' : 'a.tsx'), false, text);
+  }
+});
+
+test('listing scripts or installing is not the fix for a missing script', () => {
+  const missing = (script) => `npm error Missing script: "${script}"`;
+  for (const works of ['npm run', 'npm install', 'pnpm i', "node -e \"console.log(1)\""]) {
+    assert.equal(failThenWork('npm run typecheck', missing('typecheck'), works).said, '', works);
+  }
+  assert.equal(failThenWork('npm run format', missing('format'), 'npm run dev').said, '');
+  const { p } = failThenWork('npm run verify', missing('verify'), 'npm run');
+  assert.match(p.context(p.hook('PostToolUse', { tool_name: 'Bash', tool_input: { command: 'npm run check:all' } })), /failed and `npm run check:all` worked/);
+});
+
+test('the remaining key formats are redacted', () => {
+  const p = site();
+  const { makeScrubber } = require(path.join(plugin, 'lib', 'scrub'));
+  const scrub = makeScrubber(p.root, {});
+  for (const s of [
+    fake('glpat', '-', letters), fake('hf', '_', letters),
+    fake('https://hooks.slack', '.com/services/', 'T0000/B0000/', letters), fake('https://discord', '.com/api/webhooks/', '123456/', letters),
+  ]) assert.equal(scrub.text(`post to ${s} now`), 'post to [redacted] now', s);
+  const pw = fake('Tr0ub', '4dor9');
+  assert.equal(scrub.text(`jane@example.com / ${pw}`), 'jane@example.com / [redacted]');
+  assert.equal(scrub.text(`user jane, pass: ${pw}`), 'user jane, pass: [redacted]');
+  for (const text of ['tests pass: 12/12', 'pass: $DB_PASS2', 'bypass: v2cache', 'mail jane@example.com / support']) assert.equal(scrub.text(text), text);
+});
+
+test('find, patches and pathlib are seen changing a protected file', () => {
+  const p = site();
+  protect(p);
+  p.write('fix.patch', `--- a/${CSS}\n+++ b/${CSS}\n@@ -1 +1 @@\n-body {}\n+p {}\n`);
+  p.write('docs.patch', '--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-docs\n+d\n');
+  const { breaks } = require(path.join(plugin, 'lib', 'enforce'));
+  const [rule] = readRules(p.root);
+  const is = (command) => breaks(p.root, rule, 'Bash', { command });
+  for (const command of [
+    'find . -name globals.css -delete', 'find src -type f -delete', "find . -name '*.css' -exec rm {} +",
+    'git apply fix.patch', 'git apply --3way ./fix.patch', 'patch -p1 < fix.patch',
+    `python3 -c "import pathlib; pathlib.Path('${CSS}').open('a').write('x')"`,
+  ]) assert.equal(is(command), true, command);
+  for (const command of ['find . -name globals.css', 'find docs -delete', "find . -name '*.pyc' -delete", 'git apply --check fix.patch', 'git apply docs.patch']) {
+    assert.equal(is(command), false, command);
+  }
+});
+
+test('"no more questions" does not hold the session open', () => {
+  const detect = require(path.join(plugin, 'lib', 'detect'));
+  assert.equal(detect.isLasting('No more questions, ship it'), false);
+  assert.equal(detect.isLasting('No more committing straight to main'), true);
+});

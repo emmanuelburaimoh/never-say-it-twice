@@ -103,9 +103,9 @@ A replay also makes temporary copies of the project under `~/.cache/never-say-it
 
 ## Limits
 
-- Edit tools are always checked. Shell commands are checked by recognised patterns (redirects, `sed -i`, `perl -pi`, `rm`, `mv`, formatters, `bash -c`, inline `python` and `node`). A script file, or something like `npm run format`, can still change a protected file.
+- Edit tools are always checked. Shell commands are checked by recognised patterns (redirects, `sed -i`, `perl -pi`, `rm`, `mv`, formatters, `find -delete`, patch files, `bash -c`, inline `python` and `node`). A script file, or something like `npm run format`, can still change a protected file.
 - Scrubbing is pattern based: a secret that is in no `.env` file and looks like an ordinary word can get through.
-- Rules about file text skip comments, but not strings.
+- When Claude edits, rules about file text skip comments; text in strings still counts. Generated check scripts count comments too.
 - Lessons are only noticed when the two commands are visibly related.
 - How often a rule was broken is counted per clone.
 - Where nobody can answer a prompt (headless runs), "ask" means refused.

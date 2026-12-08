@@ -9,6 +9,19 @@ const NO_SCRIPT = /missing script|ERR_PNPM_NO_SCRIPT|error Command "[^"]+" not f
 const NO_COMMAND = /command not found|: not found\b|is not a docker command|executable file not found/i;
 const RUNNER = /^(npm|pnpm|yarn|bun|npx|bunx|make|just|node|poetry|uv)\b/;
 
+// Looking around or installing is not another way of running a script.
+const SETUP = /^((npm|pnpm|yarn|bun)( run)?$|(npm|pnpm|yarn|bun)\s+(i|ci|install|add)\b|node\s+-[ep]\b)/;
+const SERVES = /\b(dev|start|serve|watch)\b/;
+const families = (c) => FAMILY.filter((f) => f.test(c));
+
+// A missing script is replaced by the first real command after it, unless that plainly does another job.
+function standsIn(f, cmd) {
+  if (!RUNNER.test(cmd) || SETUP.test(cmd) || !f.then.every((c) => SETUP.test(c))) return false;
+  const [was, now] = [families(f.command), families(cmd)];
+  if (was.some((x) => now.includes(x))) return true;
+  return !(was.length && now.length) && !(SERVES.test(cmd) && !SERVES.test(f.command));
+}
+
 // Only what kind of failure it was is kept, never the output.
 const kind = (output) => (NO_SCRIPT.test(output) ? 'script' : NO_COMMAND.test(output) ? 'command' : null);
 // python and python3, or docker-compose and docker compose, are one program under two names.
@@ -31,7 +44,7 @@ function pair(f, cmd) {
     if (found) return found;
   }
   const whole = { from: f.command, to: cmd };
-  if (f.kind === 'script' && RUNNER.test(cmd) && !f.then.length) return whole;
+  if (f.kind === 'script' && standsIn(f, cmd)) return whole;
   return related(f.command, cmd) ? whole : null;
 }
 

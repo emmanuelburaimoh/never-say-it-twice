@@ -16,7 +16,7 @@ const IN_PLACE = /^(sed\s+(\S+\s+)*?(-i|--in-place)|(perl|ruby)\s+(\S+\s+)*?-[a-
 const FORMATS = /^((npx|bunx|yarn|pnpm)\s+((exec|dlx)\s+)?)?(prettier\b.*\s(--write|-w)\b|eslint\b.*\s--fix\b|biome\b.*\s--(write|fix)\b|ruff\s+(format\b|.*--fix\b)|black\b(?!.*\s--(check|diff))|gofmt\b.*\s-w\b)/;
 const SHELL_C = /^(?:ba|z|da)?sh\s+(?:-\w+\s+)*?-\w*c\s+(["'])([\s\S]*)\1/;
 const SCRIPT_C = /^(?:python[\d.]*|node|ruby|perl)\s+(?:-\w+\s+)*?-[ce]\s+(["'])([\s\S]*)\1/;
-const SCRIPT_WRITES = /open\([^)]*,\s*["'][wax]|writeFile|appendFile|write_text|write_bytes|unlink|rmSync|rmtree|os\.remove|rename|truncate/;
+const SCRIPT_WRITES = /open\([^)]*,\s*["'][wax]|\.open\(\s*["'][wax]|writeFile|appendFile|write_text|write_bytes|unlink|rmSync|rmtree|os\.remove|rename|truncate/;
 const OWN = /^\.claude\/(memory(\/|$)|rules\/mem-)/;
 const unquote = (t) => t.replace(/["']/g, '').replace(/\\(.)/g, '$1');
 
@@ -54,6 +54,24 @@ function written(segment) {
   return targets.map((t) => ({ ...t, file: unquote(t.file) })).filter((t) => t.file && !t.file.startsWith('-'));
 }
 
+// `find ... -delete` removes whatever its starting folders and -name pick out.
+function found(segment) {
+  if (!/^find\s.*\s(-delete\b|-exec\s+rm\b)/.test(segment)) return [];
+  const starts = segment.slice(4).split(/\s-/)[0].trim().split(/\s+/).filter(Boolean);
+  const name = segment.match(/\s-i?name\s+["']?([^"'\s]+)/)?.[1];
+  return (starts.length ? starts : ['.']).map((s) => ({ file: name ? `${s}/**/${name}` : s, how: 'remove', tree: true }));
+}
+
+// A patch names the files it changes, so read it.
+function patched(segment, dir) {
+  if (!/^(git\s+(apply|am)|patch)\b/.test(segment) || /\s--(check|stat|numstat|summary|dry-run)\b/.test(segment)) return [];
+  return segment.split(/\s+/).slice(1).flatMap((arg) => {
+    let text = '';
+    try { text = fs.readFileSync(path.resolve(dir, arg.replace(/^<|["']/g, '')), 'utf8'); } catch {}
+    return [...text.matchAll(/^(?:\+\+\+|---) [ab]\/([^\t\n]+)/gm)].map((m) => ({ file: m[1], how: 'write' }));
+  });
+}
+
 // Everything a command line would change, with paths seen from the project root.
 function shellWrites(root, command, cwd = root) {
   // Follow `cd`, so a path is judged from where the command would really run.
@@ -66,7 +84,7 @@ function shellWrites(root, command, cwd = root) {
     if (inner) { out.push(...shellWrites(root, inner[2].replace(/\\(["\\$])/g, '$1'), dir)); continue; }
     const script = s.match(SCRIPT_C)?.[2];
     if (script && SCRIPT_WRITES.test(script)) out.push({ script, how: 'script' });
-    out.push(...written(s).map((t) => ({ ...t, rel: relative(root, path.resolve(dir, t.file)) })));
+    out.push(...[...written(s), ...found(s), ...patched(s, dir)].map((t) => ({ ...t, rel: relative(root, path.resolve(dir, t.file)) })));
   }
   return out;
 }
@@ -114,10 +132,18 @@ function tampers(root, tool, input, cwd) {
 const SLASH_COMMENTS = /\.([cm]?[jt]sx?|java|go|rs|c|h|cpp|cs|swift|kt|php|s?css)$/;
 const HASH_COMMENTS = /\.(py|rb|sh|ya?ml|toml)$/;
 
+// Strings are matched in the same pass, so a "/*" or "//" inside one does not start a comment.
+const SLASH = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|[\s;{}(),])\/\/.*$/gm;
+const HASH = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<=^|\s)#.*$/gm;
+
 // Prose in a comment is not code: "note: any of these" is not an `any` type.
 function code(text, file) {
-  if (SLASH_COMMENTS.test(file)) return text.replace(/\/\*[\s\S]*?(\*\/|$)/g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/^\s*\*(\s.*)?$/gm, '');
-  return HASH_COMMENTS.test(file) ? text.replace(/(^|\s)#.*$/gm, '$1') : text;
+  const strip = (re, t) => t.replace(re, (all, string) => string || ' ');
+  if (HASH_COMMENTS.test(file)) return strip(HASH, text);
+  if (!SLASH_COMMENTS.test(file)) return text;
+  const out = strip(SLASH, text);
+  // An edit can start inside a block comment: with no opener in sight, drop lines that begin with "*".
+  return text.includes('/*') ? out : out.replace(/^\s*\*(\s.*)?$/gm, '');
 }
 
 // How many more matches the edit adds than were there before.

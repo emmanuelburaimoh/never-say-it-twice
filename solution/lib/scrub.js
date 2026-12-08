@@ -19,6 +19,9 @@ const PATTERNS = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
   /\bnpm_[A-Za-z0-9]{20,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /\bhf_[A-Za-z0-9]{30,}/g,
+  /\bhttps:\/\/(hooks\.slack(-gov)?\.com|(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks)\/[A-Za-z0-9_\/+-]+/g,
   /\bAIza[0-9A-Za-z_-]{30,}/g,
   /\bwhsec_[A-Za-z0-9+/=_-]{16,}/g,
   /\b[srp]k_(live|test)_[A-Za-z0-9]{16,}/g,
@@ -104,6 +107,9 @@ function remover(value) {
 
 // "admin / Tr0ub4dor", "login: jane / hunter2": keep the name, drop the password.
 const LOGINS = [
+  /([\w.+-]+@[\w-]+\.[\w.-]+\s*\/\s*)(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/g,
+  // "pass: x1y2": a letter and a digit or symbol, so "tests pass: 12/12" stays.
+  /\b(pass\s*[:=]\s*["']?)(?!\$|<|process\.env|env\.)(?=[^\s"',;]*[A-Za-z])(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/gi,
   /\b((?:admin|administrator|root|user|username)\s*\/\s*)(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/gi,
   /\b((?:log ?in|sign ?in|credentials)\b[^\n/]{0,40}?[\w.@+-]+\s*\/\s*)(?=[^\s"',;]*[\d!@#$%^&*])([^\s"',;]{4,})/gi,
 ];
