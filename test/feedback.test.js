@@ -156,3 +156,56 @@ test('unrelated successes are not lessons, and no output is kept', () => {
   const { p } = failThenWork('make deploy', 'zsh: command not found: make-marker-output', 'git status');
   assert.doesNotMatch(p.read('.claude/memory/.state/state.json'), /marker-output/);
 });
+
+test('a safe repeated-flag pattern is accepted, a runaway one is named as such', () => {
+  const p = site();
+  assert.match(tools.remember(p.root, { statement: 'No force push', kind: 'prohibition', guard: { command_regex: 'git\\s+(-\\S+\\s+)*push\\s+--force' } }), /^Recorded/);
+  assert.equal(p.pre('Bash', { command: 'git --no-pager push --force' }).permissionDecision, 'ask');
+  assert.throws(() => tools.remember(p.root, { statement: 'Another thing', guard: { command_regex: '(a+)+$' } }), /run forever/);
+  assert.throws(() => tools.remember(p.root, { statement: 'Third thing', guard: { command_regex: '(' } }), /not a valid/);
+});
+
+test('a rule that moved says so in its own words', () => {
+  const p = site();
+  tools.remember(p.root, { statement: 'Use named exports in src/components', why: 'src/components is tree shaken', paths: ['src/components/**'], quote: 'named exports in src/components' });
+  p.git('mv', 'src/components', 'src/ui');
+  p.commit('move');
+  p.hook('SessionStart', {}, 's2');
+  const [rule] = readRules(p.root);
+  assert.equal(rule.statement, 'Use named exports in src/ui');
+  assert.equal(rule.why, 'src/ui is tree shaken');
+  assert.equal(rule.source.quote, 'named exports in src/components');
+});
+
+test('comments do not break a content rule, unless the rule is about them', () => {
+  const p = site();
+  tools.remember(p.root, { statement: 'No any types', kind: 'prohibition', guard: { content_regex: ':\\s*any\\b' } });
+  for (const text of ['// note: any of these works', 'const a = 1; // ratio: any', '/* returns: any */', ' * @returns: any value']) {
+    assert.deepEqual(p.edit('src/components/Button.tsx', text), {}, text);
+  }
+  assert.equal(p.edit('src/components/Button.tsx', 'const a: any = 1').permissionDecision, 'ask');
+  tools.remember(p.root, { statement: 'No TODO comments', kind: 'prohibition', guard: { content_regex: 'TODO' } });
+  assert.equal(p.edit('src/components/Button.tsx', '// TODO later').permissionDecision, 'ask');
+});
+
+test('a bug report is not taken for a decision', () => {
+  const detect = require(path.join(plugin, 'lib', 'detect'));
+  for (const text of ['Fix the bug where the menu never closes', 'The build never finishes, can you look?', 'The spinner is always visible']) {
+    assert.equal(detect.isDecision(text), false, text);
+    assert.equal(detect.isLasting(text), false, text);
+  }
+  for (const text of ['Never commit to main', 'we never ship on Fridays', 'Please always use named exports', 'Good. Never touch that file', 'You should never edit it by hand']) {
+    assert.equal(detect.isLasting(text), true, text);
+  }
+});
+
+test('"until Friday" runs through that Friday, whatever date the model worked out', () => {
+  const p = site();
+  tools.remember(p.root, { statement: 'No deploys until Friday', ends_when: { type: 'date_after', value: '2000-01-06' } });
+  const [rule] = readRules(p.root);
+  const end = new Date(`${rule.ends_when.value}T12:00:00`);
+  assert.equal(end.getDay(), 5);
+  const days = Math.round((end - new Date(new Date().toLocaleDateString('sv') + 'T12:00:00')) / 864e5);
+  assert.ok(days >= 1 && days <= 7, String(days));
+  assert.match(p.context(p.hook('SessionStart')), /Today is (Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day \d{4}-\d{2}-\d{2}/);
+});

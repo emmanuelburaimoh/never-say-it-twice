@@ -128,9 +128,15 @@ function followAnchors(root, rule) {
       const tail = from.slice(prefix.length);
       return to.endsWith(tail) ? to.slice(0, -tail.length) + rest : g;
     });
-    const before = JSON.stringify(rule.scope?.paths);
+    const old = rule.scope?.paths || [];
     if (rule.scope?.paths) rule.scope.paths = repoint(rule.scope.paths);
-    repointed ||= before !== JSON.stringify(rule.scope?.paths);
+    // The rule's own words name the old place too. The quote stays as it was said.
+    old.forEach((glob, i) => {
+      const [was, now] = [glob, rule.scope.paths[i]].map((g) => g.replace(/\/?\*.*$/, ''));
+      if (was === now) return;
+      repointed = true;
+      for (const field of ['statement', 'why']) if (rule[field]) rule[field] = rule[field].split(was).join(now);
+    });
     if (rule.guard?.paths) rule.guard.paths = repoint(rule.guard.paths);
   }
   return { moved, missing, repointed };

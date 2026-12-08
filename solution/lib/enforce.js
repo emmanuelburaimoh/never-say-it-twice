@@ -109,9 +109,20 @@ function tampers(root, tool, input, cwd) {
   return script ? 'the memory files' : null;
 }
 
+const SLASH_COMMENTS = /\.([cm]?[jt]sx?|java|go|rs|c|h|cpp|cs|swift|kt|php|s?css)$/;
+const HASH_COMMENTS = /\.(py|rb|sh|ya?ml|toml)$/;
+
+// Prose in a comment is not code: "note: any of these" is not an `any` type.
+function code(text, file) {
+  if (SLASH_COMMENTS.test(file)) return text.replace(/\/\*[\s\S]*?(\*\/|$)/g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/^\s*\*(\s.*)?$/gm, '');
+  return HASH_COMMENTS.test(file) ? text.replace(/(^|\s)#.*$/gm, '$1') : text;
+}
+
 // How many more matches the edit adds than were there before.
-function adds(root, tool, input, re) {
-  const count = (s) => (String(s || '').match(new RegExp(re.source, 'gm')) || []).length;
+function adds(root, tool, input, re, rule) {
+  const file = String(input.file_path || input.notebook_path);
+  const aboutComments = /comment|todo|fixme/i.test(`${rule.statement} ${re.source}`) || /\\\/\\\/|#/.test(re.source);
+  const count = (s) => ((aboutComments ? String(s || '') : code(String(s || ''), file)).match(new RegExp(re.source, 'gm')) || []).length;
   if (tool === 'Write') {
     let before = '';
     try { before = fs.readFileSync(path.resolve(root, input.file_path), 'utf8'); } catch {}
@@ -131,7 +142,7 @@ function breaks(root, rule, tool, input, cwd = root) {
     if (rel.startsWith('.claude/memory/') || (g.paths?.length && !matchesAny(g.paths, rel))) return false;
     if (g.content_regex) {
       const re = compileRegex(g.content_regex);
-      return Boolean(re) && adds(root, tool, input, re);
+      return Boolean(re) && adds(root, tool, input, re, rule);
     }
     return true;
   }

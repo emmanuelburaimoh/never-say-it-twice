@@ -42,8 +42,11 @@ function overlap(a, b) {
 
 // A repeated group that itself repeats, as in (a+)+, can take forever on the wrong input.
 const RUNAWAY = /\([^()]*(?:[+*]|\{\d+,\d*\})[^()]*\)(?:[+*]|\{\d+,)/;
+// "(-\S+\s+)*", any number of flags, is safe: each round must start with a dash after a space.
+const FLAGS = /\((?:\?:)?-{1,2}\\S[+*]\\s\+\)[*+?]/g;
+const runaway = (s) => RUNAWAY.test(String(s).replace(FLAGS, 'x*'));
 const compileRegex = (s) => {
-  try { return s && s.length <= 300 && !RUNAWAY.test(s) ? new RegExp(s, 'm') : null; } catch { return null; }
+  try { return s && s.length <= 300 && !runaway(s) ? new RegExp(s, 'm') : null; } catch { return null; }
 };
 
-module.exports = { globToRegex, matchesAny, relative, words, overlap, compileRegex };
+module.exports = { globToRegex, matchesAny, relative, words, overlap, compileRegex, runaway };

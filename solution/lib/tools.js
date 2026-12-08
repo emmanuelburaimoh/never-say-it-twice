@@ -8,7 +8,7 @@ const { replay: runReplay } = require('./replay');
 const { makeScrubber } = require('./scrub');
 const { snapshot, refresh, conditionMet, symbolGone } = require('./lifecycle');
 const { compile, line, channel, endText } = require('./compile');
-const { overlap, words, compileRegex } = require('./match');
+const { overlap, words, compileRegex, runaway } = require('./match');
 
 const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).filter(Boolean);
 // For a line a person wrote, "who and when" comes from git, not from whoever is in this session.
@@ -24,6 +24,9 @@ function author(root, statement) {
 
 const END_TYPES = ['branch_merged', 'file_exists', 'file_absent', 'symbol_absent', 'date_after', 'end_of_session', 'manual'];
 
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const UNTIL_DAY = new RegExp(`\\b(?:until|till|through)\\s+(?:next\\s+|this\\s+)?(${DAYS.join('|')})\\b`, 'i');
+
 // Read the ending from the person's wording when the call left it out or only said "manual".
 function inferEnd(root, a) {
   if (a.ends_when?.type === 'branch_merged') {
@@ -32,8 +35,15 @@ function inferEnd(root, a) {
     const bare = said.replace(/[`'"]/g, '').replace(/^(the\s+)?(branch\s+)?/i, '').replace(/\s+branch$/i, '');
     return { type: 'branch_merged', value: branchTip(root, said) ? said : bare };
   }
-  if (a.ends_when && a.ends_when.type !== 'manual') return a.ends_when;
   const text = [a.statement, a.quote, a.ends_when?.value].filter(Boolean).join('. ');
+  // Models miscount weekdays, so "until Friday" is worked out here, through the end of that day.
+  const weekday = DAYS.indexOf(text.match(UNTIL_DAY)?.[1].toLowerCase());
+  if (weekday >= 0 && (!a.ends_when || ['manual', 'date_after'].includes(a.ends_when.type))) {
+    const day = new Date();
+    day.setDate(day.getDate() + ((weekday - day.getDay() + 7) % 7 || 7));
+    return { type: 'date_after', value: day.toLocaleDateString('sv') };
+  }
+  if (a.ends_when && a.ends_when.type !== 'manual') return a.ends_when;
   const patterns = [/\b(?:the\s+)?[`'"]?([\w./-]+)[`'"]?\s+branch\s+(?:is|has been|gets|has)\s+(?:been\s+)?merged/i,
     /\b(?:until|once|after|when)\s+(?:the\s+)?(?:branch\s+)?[`'"]?([\w./-]+)[`'"]?\s+(?:is|has been|gets)\s+merged/i];
   for (const re of patterns) {
@@ -73,7 +83,9 @@ function build(root, a) {
   else if (paths.length && (g.content_regex || (kind === 'prohibition' && !g.command_regex))) guard.paths = paths;
   for (const key of ['command_regex', 'content_regex']) {
     if (!g[key]) continue;
-    if (!compileRegex(g[key])) throw new Error(`guard.${key} is not a valid regular expression: ${g[key]}`);
+    if (!compileRegex(g[key])) {
+      throw new Error(runaway(g[key]) ? `guard.${key} is a regular expression that could run forever (a repeat inside a repeat): ${g[key]}` : `guard.${key} is not a valid regular expression: ${g[key]}`);
+    }
     guard[key] = g[key];
   }
   if (a.ends_when && !END_TYPES.includes(a.ends_when.type)) throw new Error(`ends_when.type must be one of ${END_TYPES.join(', ')}`);

@@ -39,6 +39,7 @@ function sessionStart(root, input) {
   const rules = store.readRules(root);
   const stale = rules.filter((r) => r.status === 'stale');
   const parts = [
+    `Today is ${new Date().toLocaleDateString('en-US', { weekday: 'long' })} ${new Date().toLocaleDateString('sv')}.`,
     `Project memory is on. When the person states a decision, a preference, a way of doing things or a temporary restriction, even in passing, record it with ${TOOL}remember: the statement, why, who it applies to (paths, commands, tasks), when it ends (ends_when) and a guard if breaking it can be detected. Load it with ToolSearch if needed. Skip one-off instructions for the current task. Never put secrets in a rule. For questions about why something is done, use ${TOOL}why.`,
   ];
   if (notes.length) parts.push(`Changed since last time:\n${notes.join('\n')}`);
