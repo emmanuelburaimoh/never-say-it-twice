@@ -1,7 +1,7 @@
 'use strict';
 // What Claude can do with the memory. Used by the MCP server and the tests.
 const { readRules, saveRule, nextId, loadState, updateState, withLock } = require('./store');
-const { git, userName } = require('./git');
+const { git, userName, branchTip } = require('./git');
 const { instructionLines } = require('./instructions');
 const checks = require('./checks');
 const { replay: runReplay } = require('./replay');
@@ -23,8 +23,46 @@ function author(root, statement) {
 
 const END_TYPES = ['branch_merged', 'file_exists', 'file_absent', 'symbol_absent', 'date_after', 'end_of_session', 'manual'];
 
+// Read the ending from the person's wording when the call left it out or only said "manual".
+function inferEnd(root, a) {
+  if (a.ends_when?.type === 'branch_merged') {
+    // "the redesign branch" and `redesign` mean the branch called redesign.
+    const said = String(a.ends_when.value || '').trim();
+    const bare = said.replace(/[`'"]/g, '').replace(/^(the\s+)?(branch\s+)?/i, '').replace(/\s+branch$/i, '');
+    return { type: 'branch_merged', value: branchTip(root, said) ? said : bare };
+  }
+  if (a.ends_when && a.ends_when.type !== 'manual') return a.ends_when;
+  const text = [a.statement, a.quote, a.ends_when?.value].filter(Boolean).join('. ');
+  const patterns = [/\b(?:the\s+)?[`'"]?([\w./-]+)[`'"]?\s+branch\s+(?:is|has been|gets|has)\s+(?:been\s+)?merged/i,
+    /\b(?:until|once|after|when)\s+(?:the\s+)?(?:branch\s+)?[`'"]?([\w./-]+)[`'"]?\s+(?:is|has been|gets)\s+merged/i];
+  for (const re of patterns) {
+    const branch = text.match(re)?.[1];
+    if (branch && branchTip(root, branch)) return { type: 'branch_merged', value: branch };
+  }
+  if (a.ends_when) return a.ends_when;
+  if (/\b(for|in) (this|the rest of this) (session|chat|conversation)\b/i.test(text)) return { type: 'end_of_session' };
+  if (/\b(today only|just (for )?today|for today)\b/i.test(text)) return { type: 'date_after', value: new Date().toLocaleDateString('sv') };
+  return null;
+}
+
+const FORBIDS = /\b(do not|don'?t|never|nobody|no one|leave|hands off)\b.*\b(edit|modify|touch|change|alone)\b|\bhands off\b/i;
+
+// Folders and files whose name appears in the statement.
+function likelyPaths(root, statement) {
+  const said = words(statement);
+  const found = new Set();
+  for (const file of (git(root, 'ls-files') || '').split('\n')) {
+    const parts = file.split('/');
+    const i = parts.findIndex((p) => [...words(p.replace(/\.[^.]+$/, ''))].some((w) => said.has(w)));
+    if (i >= 0) found.add(i === parts.length - 1 ? file : `${parts.slice(0, i + 1).join('/')}/**`);
+    if (found.size >= 5) break;
+  }
+  return [...found];
+}
+
 function build(root, a) {
-  const kind = a.kind || 'practice';
+  // "Do not modify X" is a prohibition whether or not the call says so.
+  const kind = FORBIDS.test(a.statement) && !a.rewrite ? 'prohibition' : a.kind || 'practice';
   const paths = list(a.paths), commands = list(a.commands), tasks = list(a.tasks);
   const g = a.guard || {};
   const guard = {};
@@ -37,6 +75,7 @@ function build(root, a) {
     guard[key] = g[key];
   }
   if (a.ends_when && !END_TYPES.includes(a.ends_when.type)) throw new Error(`ends_when.type must be one of ${END_TYPES.join(', ')}`);
+  const ends = inferEnd(root, a);
   const now = new Date().toISOString();
   const name = userName(root);
   const inferred = a.said_by === 'inferred-from-failure';
@@ -55,7 +94,7 @@ function build(root, a) {
     symbol: a.symbol ? String(a.symbol) : null,
     guard: Object.keys(guard).length ? guard : null,
     rewrite: a.rewrite?.from && a.rewrite?.to ? { from: a.rewrite.from.trim(), to: a.rewrite.to.trim() } : null,
-    ends_when: a.ends_when ? { type: a.ends_when.type, value: a.ends_when.value ?? null } : null,
+    ends_when: ends ? { type: ends.type, value: ends.value ?? null } : null,
     valid_from: now,
     invalid_at: null,
     status: 'active',
@@ -86,6 +125,11 @@ function retire(root, rule, status, reason, by) {
 
 function remember(root, a) {
   if (!a.statement) throw new Error('statement is required');
+  const checkable = list(a.paths).length || a.guard?.paths || a.guard?.path_glob || a.guard?.command_regex || a.guard?.content_regex || a.rewrite;
+  if (!checkable && !a.unenforceable && !a.supersedes && (a.kind === 'prohibition' || FORBIDS.test(a.statement))) {
+    const found = likelyPaths(root, a.statement);
+    return `Not recorded yet: a restriction needs to say what it covers, or it cannot be enforced. Call remember again with paths${found.length ? ` (likely: ${found.join(', ')})` : ''} or a guard (command_regex, content_regex). Only if nothing in a file or command could show it being broken, call again with unenforceable true.`;
+  }
   const result = withLock(root, () => {
     const rules = readRules(root);
     const active = rules.filter((r) => r.status === 'active');

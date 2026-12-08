@@ -20,7 +20,7 @@ const fields = {
   statement: str('The rule, as one short imperative sentence'),
   why: str('The reason given'),
   kind: { type: 'string', enum: ['prohibition', 'practice', 'lesson', 'fact'] },
-  paths: strs('Globs where it applies. Leave out if it applies everywhere'),
+  paths: strs('Globs where it applies, e.g. "src/checkout/**". Needed for restrictions on files; leave out if it applies everywhere'),
   symbol: str('A function or class name the rule is about; the rule goes stale if it disappears'),
   commands: strs('Regexes of shell commands it is about'),
   tasks: strs('Words for the kind of task it is about, e.g. "release", "migration". Leave out if general'),
@@ -37,12 +37,13 @@ const fields = {
   from_claude_md: { type: 'boolean', description: 'True when the line is already written in CLAUDE.md' },
   replaces_line: str('An outdated line in CLAUDE.md that this contradicts'),
   supersedes: str('Id of the rule this replaces'),
+  unenforceable: { type: 'boolean', description: 'True only if no file or command could show the restriction being broken' },
   distinct: { type: 'boolean', description: 'True to keep it next to a similar rule' },
 };
 const object = (properties, required = []) => ({ type: 'object', properties, required });
 
 const TOOLS = {
-  remember: ['Record a project decision, preference, restriction or lesson so later sessions follow it.', object(fields, ['statement'])],
+  remember: ['Record a project decision, preference, restriction or lesson so later sessions follow it. For a restriction give kind "prohibition" and paths or a guard; give ends_when if the person said what ends it.', object(fields, ['statement'])],
   supersede: ['Replace a rule with a new version. Unset fields are carried over.', object({ ...fields, id: str('Rule to replace') }, ['id', 'statement'])],
   why: ['Who said a rule, when, and why.', object({ query: str('Rule id or words about it') }, ['query'])],
   expire: ['Lift a rule, when the person says it no longer applies.', object({ id: str(''), reason: str('') }, ['id'])],
