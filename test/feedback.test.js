@@ -1,0 +1,81 @@
+'use strict';
+// Findings from hands-on testing of commit bda7299.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+const { project, plugin, tools, readRules } = require('./helpers');
+const store = require(path.join(plugin, 'lib', 'store'));
+
+const TOOL = 'mcp__plugin_never-say-it-twice_mem__';
+const CSS = 'src/app/globals.css';
+const site = () => project({ [CSS]: 'body {}\n', 'src/components/Button.tsx': 'export const Button = 1;\n', 'docs/a.md': 'docs\n' });
+const protect = (p) => tools.remember(p.root, { statement: 'Do not edit globals.css', paths: [CSS], why: 'redesign' });
+
+test('lifting or weakening a guarded rule asks the person, quoting it', () => {
+  const p = site();
+  protect(p);
+  tools.remember(p.root, { statement: 'Write release notes in plain English', tasks: ['release'] });
+  const calls = [
+    ['expire', { id: 'r001' }], ['supersede', { id: 'R001', statement: 'x' }], ['remember', { statement: 'x', supersedes: 'R001' }],
+    ['enforce', { id: 'R001', guard: { paths: ['nothing'] } }], ['review_stale', { id: 'R001', action: 'retire' }],
+  ];
+  for (const [name, input] of calls) {
+    const answer = p.pre(TOOL + name, input);
+    assert.equal(answer.permissionDecision, 'ask', name);
+    assert.match(answer.permissionDecisionReason, /Do not edit globals\.css[\s\S]*Sam, \d{4}/, name);
+  }
+  assert.equal(p.pre(TOOL + 'expire', { id: 'R002' }).permissionDecision, 'allow');
+  assert.equal(p.pre(TOOL + 'remember', { statement: 'Another rule' }).permissionDecision, 'allow');
+  assert.equal(p.pre(TOOL + 'review_stale', { id: 'R001', action: 'keep' }).permissionDecision, 'allow');
+});
+
+test('a rule is asked about once, then blocked, and lifting and re-recording it keeps the count', () => {
+  const p = site();
+  protect(p);
+  assert.equal(p.edit(CSS).permissionDecision, 'ask');
+  assert.equal(p.edit(CSS).permissionDecision, 'deny');
+  tools.expire(p.root, { id: 'R001' });
+  protect(p);
+  assert.equal(readRules(p.root).at(-1).id, 'R002');
+  assert.equal(store.loadState(p.root).violations.R002, 2);
+  assert.equal(p.edit(CSS).permissionDecision, 'deny');
+  tools.supersede(p.root, { id: 'R002', statement: 'Never touch globals.css' });
+  assert.equal(store.loadState(p.root).violations.R003, 3);
+});
+
+test('changing the memory itself asks first', () => {
+  const p = site();
+  protect(p);
+  tools.remember(p.root, { statement: 'Prefer short commit messages' });
+  const rule = '.claude/memory/rules/R001-do-not-edit-globals-css.md';
+  assert.equal(p.edit(rule).permissionDecision, 'ask');
+  assert.equal(p.edit('.claude/rules/mem-R001.md').permissionDecision, 'ask');
+  for (const command of [`rm ${rule}`, 'rm -rf .claude', 'rm -rf .claude/memory', `sed -i '' s/active/expired/ ${rule}`, 'echo x > CLAUDE.md', 'bash -c "rm -rf .claude/memory"']) {
+    assert.equal(p.pre('Bash', { command }).permissionDecision, 'ask', command);
+  }
+  for (const command of ['cat CLAUDE.md', 'echo note >> CLAUDE.md', 'git add .claude', `cat ${rule}`]) {
+    assert.equal(p.pre('Bash', { command }).permissionDecision, undefined, command);
+  }
+  const block = p.read('CLAUDE.md');
+  assert.equal(p.pre('Write', { file_path: path.join(p.root, 'CLAUDE.md'), content: '# empty\n' }).permissionDecision, 'ask');
+  assert.equal(p.pre('Write', { file_path: path.join(p.root, 'CLAUDE.md'), content: `# Title\n\n${block}` }).permissionDecision, undefined);
+  assert.equal(p.pre('Edit', { file_path: path.join(p.root, 'CLAUDE.md'), old_string: 'short commit', new_string: 'long commit' }).permissionDecision, 'ask');
+});
+
+test('more ways of writing a protected file from the shell are caught', () => {
+  const p = site();
+  protect(p);
+  const caught = [
+    `perl -pi -e 's/a/b/' ${CSS}`, `python3 -c "open('${CSS}','w').write('')"`, `node -e "require('fs').writeFileSync('${CSS}','')"`,
+    `bash -c "echo x > ${CSS}"`, `sh -lc 'rm ${CSS}'`, `npx prettier --write ${CSS}`, 'npx prettier --write .', 'prettier --write "src/**/*.css"',
+    'rm -rf src/app', 'rm -rf src', 'mv src/app src/old', 'git checkout .',
+  ];
+  const harmless = [
+    `cat ${CSS}`, `python3 -c "print(open('${CSS}').read())"`, 'npx prettier --check .', 'npx prettier --write docs', 'rm -rf node_modules',
+    'rm -f docs/*.md', 'mv docs/a.md src/', 'git checkout main', 'perl -ne "print" src/app/globals.css',
+  ];
+  const { breaks } = require(path.join(plugin, 'lib', 'enforce'));
+  const [rule] = readRules(p.root);
+  for (const command of caught) assert.equal(breaks(p.root, rule, 'Bash', { command }), true, command);
+  for (const command of harmless) assert.equal(breaks(p.root, rule, 'Bash', { command }), false, command);
+});

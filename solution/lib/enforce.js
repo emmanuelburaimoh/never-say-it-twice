@@ -1,14 +1,24 @@
 'use strict';
-// Stops an action that breaks a rule: ask the person twice, then deny.
+// Stops an action that breaks a rule: ask the person once, then deny.
 const fs = require('fs');
 const path = require('path');
 const { readRules, updateState } = require('./store');
 const { matchesAny, relative, compileRegex } = require('./match');
-const { line, channel } = require('./compile');
+const { line, channel, BLOCK } = require('./compile');
+const { git } = require('./git');
+const { globToRegex } = require('./match');
 
-const DENY_FROM = 3;
+const DENY_FROM = 2;
 const EDIT_TOOLS = /^(Edit|Write|MultiEdit|NotebookEdit)$/;
-const CHANGES_ARGS = /^(sed\s+(\S+\s+)*?-i|tee\b|mv\b|rm\b|truncate\b|git\s+(checkout|restore|rm|mv)\b)/;
+const REMOVES = /^(rm|truncate|git\s+(checkout|restore|rm))\b/;
+const MOVES = /^(mv|git\s+mv)\b/;
+const IN_PLACE = /^(sed\s+(\S+\s+)*?(-i|--in-place)|(perl|ruby)\s+(\S+\s+)*?-[a-hj-zA-Z0-9]*i|tee\b)/;
+const FORMATS = /^((npx|bunx|yarn|pnpm)\s+((exec|dlx)\s+)?)?(prettier\b.*\s(--write|-w)\b|eslint\b.*\s--fix\b|biome\b.*\s--(write|fix)\b|ruff\s+(format\b|.*--fix\b)|black\b(?!.*\s--(check|diff))|gofmt\b.*\s-w\b)/;
+const SHELL_C = /^(?:ba|z|da)?sh\s+(?:-\w+\s+)*?-\w*c\s+(["'])([\s\S]*)\1/;
+const SCRIPT_C = /^(?:python[\d.]*|node|ruby|perl)\s+(?:-\w+\s+)*?-[ce]\s+(["'])([\s\S]*)\1/;
+const SCRIPT_WRITES = /open\([^)]*,\s*["'][wax]|writeFile|appendFile|write_text|write_bytes|unlink|rmSync|rmtree|os\.remove|rename|truncate/;
+const OWN = /^\.claude\/(memory(\/|$)|rules\/mem-)/;
+const unquote = (t) => t.replace(/["']/g, '').replace(/\\(.)/g, '$1');
 
 // Splits on ; && || | but not inside quotes, and drops leading VAR=x, sudo and env.
 function segments(command) {
@@ -20,21 +30,83 @@ function segments(command) {
 }
 
 // The files a shell segment would change: redirect targets, and arguments of commands that write.
+// `tree` means a folder given as a target takes everything under it along.
 function written(segment) {
-  const unquote = (t) => t.replace(/["']/g, '').replace(/\\(.)/g, '$1');
   // Words as the shell would see them: quotes and backslashes keep spaces together.
   const words = (s) => s.match(/(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\])+/g) || [];
   const tokens = words(segment);
   const targets = [], args = [];
   for (let i = 0; i < tokens.length; i++) {
-    const redirect = tokens[i].match(/^\d?>{1,2}(.*)$/) || tokens[i].match(/^[^"']*?>{1,2}(.*)$/);
+    const redirect = tokens[i].match(/^\d?(>{1,2})(.*)$/) || tokens[i].match(/^[^"']*?(>{1,2})(.*)$/);
     if (!redirect) { args.push(tokens[i]); continue; }
-    const target = redirect[1] || tokens[++i] || '';
-    if (!target.startsWith('&')) targets.push(target);
+    const target = redirect[2] || tokens[++i] || '';
+    if (!target.startsWith('&')) targets.push({ file: target, how: redirect[1] === '>>' ? 'append' : 'write' });
   }
-  if (CHANGES_ARGS.test(segment)) targets.push(...args.slice(1));
-  else if (args[0] === 'cp') targets.push(args[args.length - 1]);
-  return targets.map(unquote).filter((t) => t && !t.startsWith('-'));
+  const rest = args.slice(args[0] === 'git' ? 2 : 1);
+  const add = (files, how, tree) => targets.push(...files.map((file) => ({ file, how, tree })));
+  if (REMOVES.test(segment)) add(rest, 'remove', true);
+  else if (MOVES.test(segment)) { add(rest.slice(0, -1), 'remove', true); add(rest.slice(-1), 'write'); }
+  else if (IN_PLACE.test(segment)) add(rest, 'write');
+  else if (FORMATS.test(segment)) add(rest, 'format', true);
+  else if (args[0] === 'cp') add(args.slice(-1), 'write');
+  return targets.map((t) => ({ ...t, file: unquote(t.file) })).filter((t) => t.file && !t.file.startsWith('-'));
+}
+
+// Everything a command line would change, with paths seen from the project root.
+function shellWrites(root, command, cwd = root) {
+  // Follow `cd`, so a path is judged from where the command would really run.
+  let dir = path.resolve(root, cwd);
+  const out = [];
+  for (const s of segments(command)) {
+    const cd = s.match(/^\(?\s*(?:cd|pushd)\s+["']?([^"')\s]+)/);
+    if (cd) { dir = path.resolve(dir, cd[1]); continue; }
+    const inner = s.match(SHELL_C);
+    if (inner) { out.push(...shellWrites(root, inner[2].replace(/\\(["\\$])/g, '$1'), dir)); continue; }
+    const script = s.match(SCRIPT_C)?.[2];
+    if (script && SCRIPT_WRITES.test(script)) out.push({ script, how: 'script' });
+    out.push(...written(s).map((t) => ({ ...t, rel: relative(root, path.resolve(dir, t.file)) })));
+  }
+  return out;
+}
+
+// Does the command change a file the globs protect, directly or through a folder above it?
+function writesInto(root, globs, command, cwd) {
+  let cache;
+  const guarded = () => (cache ||= [
+    ...(git(root, 'ls-files', '-co', '--exclude-standard') || '').split('\n').filter((f) => f && matchesAny(globs, f)),
+    ...globs.filter((g) => !/[*?{]/.test(g)),
+  ]);
+  return shellWrites(root, command, cwd).some((t) => {
+    if (t.script) return guarded().some((f) => t.script.includes(f));
+    if (/[*?{]/.test(t.rel)) { const m = globToRegex(t.rel); return guarded().some((f) => m.test(f)); }
+    return matchesAny(globs, t.rel) || Boolean(t.tree && guarded().some((f) => t.rel === '' || f.startsWith(`${t.rel}/`)));
+  });
+}
+
+// Would this call change the memory itself? Returns what it would change.
+function tampers(root, tool, input, cwd) {
+  const claudeMd = () => { try { return fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8'); } catch { return ''; } };
+  const block = (text) => text.match(BLOCK)?.[0].trim();
+  if (EDIT_TOOLS.test(tool)) {
+    const file = input.file_path || input.notebook_path;
+    if (!file) return null;
+    const rel = relative(root, file);
+    if (OWN.test(rel)) return rel;
+    const before = rel === 'CLAUDE.md' ? claudeMd() : '';
+    if (!block(before)) return null;
+    const after = tool === 'Write' ? String(input.content || '') : (input.edits || [input]).reduce((text, e) => {
+      if (!e.old_string) return text;
+      return e.replace_all ? text.split(e.old_string).join(e.new_string) : text.replace(e.old_string, () => e.new_string);
+    }, before);
+    return block(after) === block(before) ? null : 'the generated block of CLAUDE.md';
+  }
+  if (tool !== 'Bash') return null;
+  const hit = shellWrites(root, input.command || '', cwd).find((t) => !t.script
+    && (OWN.test(t.rel) || (t.how === 'remove' && (t.rel === '.claude' || t.rel === ''))
+      || (t.rel === 'CLAUDE.md' && t.how !== 'append' && block(claudeMd()))));
+  if (hit) return hit.rel || 'the whole project';
+  const script = shellWrites(root, input.command || '', cwd).find((t) => t.script && /\.claude\/(memory|rules\/mem-)/.test(t.script));
+  return script ? 'the memory files' : null;
 }
 
 // How many more matches the edit adds than were there before.
@@ -66,15 +138,7 @@ function breaks(root, rule, tool, input, cwd = root) {
   if (tool === 'Bash') {
     const command = input.command || '';
     if (g.command_regex) return segments(command).some((s) => compileRegex(g.command_regex)?.test(s));
-    if (g.paths?.length && !g.content_regex) {
-      // Follow `cd`, so a path is judged from where the command would really run.
-      let dir = path.resolve(root, cwd);
-      return segments(command).some((s) => {
-        const cd = s.match(/^\(?\s*(?:cd|pushd)\s+["']?([^"')\s]+)/);
-        if (cd) { dir = path.resolve(dir, cd[1]); return false; }
-        return written(s).some((t) => matchesAny(g.paths, relative(root, path.resolve(dir, t))));
-      });
-    }
+    if (g.paths?.length && !g.content_regex) return writesInto(root, g.paths, command, cwd);
   }
   return false;
 }
@@ -104,9 +168,13 @@ function check(root, tool, input, cwd) {
     return {
       permissionDecision: deny ? 'deny' : 'ask',
       permissionDecisionReason: deny
-        ? `Blocked: this rule has now been broken ${Math.max(...counts)} times.\n${why}\nDo not work around it. If the rule should change, ask the person and use the expire or supersede tool.`
-        : `This breaks a project rule.\n${why}`,
+        ? `Blocked: this is attempt ${Math.max(...counts)} against a project rule.\n${why}\nDo not work around it. If the rule should change, ask the person and use the expire or supersede tool; they are asked to confirm.`
+        : `This breaks a project rule. Next time it is blocked.\n${why}`,
     };
+  }
+  const own = tampers(root, tool, input, cwd);
+  if (own) {
+    return { permissionDecision: 'ask', permissionDecisionReason: `This changes the project memory (${own}) by hand, which can switch a rule off. The memory tools are the safe way.` };
   }
   if (tool === 'Bash') {
     const fix = rewrite(input.command || '', rules);
@@ -134,4 +202,4 @@ function check(root, tool, input, cwd) {
   return null;
 }
 
-module.exports = { check, breaks, rewrite, DENY_FROM };
+module.exports = { check, breaks, rewrite, written, segments, shellWrites, DENY_FROM };

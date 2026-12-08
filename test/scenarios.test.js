@@ -104,15 +104,14 @@ test('job 5: a changed rule replaces the old one, duplicates are refused, writte
   assert.equal(p.read('CLAUDE.md'), '# Mine\n\nKeep this line.\n');
 });
 
-test('job 6: ask twice, then deny with who, when and why', () => {
+test('job 6: ask once, then deny with who, when and why', () => {
   const p = project();
   tools.remember(p.root, checkout);
   const file = 'src/pages/checkout/index.js';
   assert.equal(p.edit(file).permissionDecision, 'ask');
-  assert.equal(p.pre('Bash', { command: `sed -i '' s/a/b/ ${file}` }).permissionDecision, 'ask');
-  const third = p.edit(file);
-  assert.equal(third.permissionDecision, 'deny');
-  assert.match(third.permissionDecisionReason, /The redesign branch rewrites it[\s\S]*R001, Sam, \d{4}/);
+  const second = p.pre('Bash', { command: `sed -i '' s/a/b/ ${file}` });
+  assert.equal(second.permissionDecision, 'deny');
+  assert.match(second.permissionDecisionReason, /The redesign branch rewrites it[\s\S]*R001, Sam, \d{4}/);
   assert.deepEqual(p.edit('docs/a.md'), {});
   assert.deepEqual(p.pre('Bash', { command: `cat ${file}` }), {});
 });

@@ -39,7 +39,7 @@ test('guard patterns are stored as written, and variable references are not secr
   tools.remember(p.root, { statement: 'No untyped tokens', kind: 'prohibition', guard: { content_regex: 'token:\\s*string' } });
   assert.equal(readRules(p.root)[0].guard.content_regex, 'token:\\s*string');
   for (const content of ['Set API_KEY=$MY_API_KEY_2 first', 'password: ${DB_PASS_1}', 'token = process.env.TOKEN_V2']) {
-    assert.deepEqual(p.pre('Write', { file_path: path.join(p.root, 'CLAUDE.md'), content }), {}, content);
+    assert.deepEqual(p.pre('Write', { file_path: path.join(p.root, 'CLAUDE.local.md'), content }), {}, content);
   }
 });
 

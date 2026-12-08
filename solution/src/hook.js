@@ -99,11 +99,22 @@ function leaks(root, input) {
   return makeScrubber(root).hasSecret(added);
 }
 
+// Tool calls that can switch off or weaken a rule that blocks something.
+const LOOSENS = { expire: () => true, supersede: () => true, enforce: () => true, review_stale: (a) => a.action !== 'keep', remember: (a) => Boolean(a.supersedes) };
+
+function loosened(root, name, args) {
+  if (!LOOSENS[name]?.(args)) return null;
+  const id = String(args.supersedes || args.id || '').toUpperCase();
+  return store.readRules(root).find((r) => r.id === id && (r.guard || r.rewrite) && ['active', 'stale'].includes(r.status));
+}
+
 function preToolUse(root, input) {
   const answer = (h) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...h } });
   // replay costs model calls, so it goes through the normal permission prompt.
   if (input.tool_name.startsWith(TOOL) && input.tool_name !== `${TOOL}replay`) {
     store.updateState(root, (s) => { s.session = input.session_id; });
+    const rule = loosened(root, input.tool_name.slice(TOOL.length), input.tool_input || {});
+    if (rule) return answer({ permissionDecision: 'ask', permissionDecisionReason: `Claude wants to lift or change a rule that is enforced. Allow only if you want that.\n${line(rule)}` });
     return answer({ permissionDecision: 'allow' });
   }
   if (EDITS.test(input.tool_name) && leaks(root, input)) {

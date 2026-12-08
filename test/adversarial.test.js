@@ -97,7 +97,7 @@ test('paths with spaces, unicode, brackets and parentheses are guarded', () => {
   files.forEach((f, i) => tools.remember(p.root, { statement: `Guard number${i} item${i}`, kind: 'prohibition', paths: [f], distinct: true }));
   for (const f of files) {
     assert.equal(p.edit(f).permissionDecision, 'ask', f);
-    assert.equal(p.pre('Bash', { command: `rm "${f}"` }).permissionDecision, 'ask', `rm ${f}`);
+    assert.equal(p.pre('Bash', { command: `rm "${f}"` }).permissionDecision, 'deny', `rm ${f}`);
   }
   assert.deepEqual(p.edit('app/i/page.tsx'), {});
 });

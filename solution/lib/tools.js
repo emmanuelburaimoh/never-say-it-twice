@@ -121,7 +121,18 @@ function retire(root, rule, status, reason, by) {
   rule.ended_reason = reason;
   if (by) rule.superseded_by = by;
   saveRule(root, rule);
-  updateState(root, (s) => { delete s.violations[rule.id]; });
+}
+
+// Lifting a rule and recording it again must not wipe how often it was broken.
+function inheritCount(root, rule, old, rules) {
+  const alike = (r) => (r.status === 'superseded' || (r.status === 'expired' && !String(r.ended_reason).startsWith('condition met')))
+    && (overlap(r.statement, rule.statement).ratio >= 0.5 || Boolean(rule.guard && JSON.stringify(r.guard) === JSON.stringify(rule.guard)));
+  const earlier = [old, ...rules.filter(alike)].filter(Boolean);
+  if (!earlier.length) return;
+  updateState(root, (s) => {
+    const count = Math.max(0, ...earlier.map((r) => s.violations[r.id] || 0));
+    if (count) s.violations[rule.id] = count;
+  });
 }
 
 function remember(root, a) {
@@ -148,11 +159,12 @@ function remember(root, a) {
     if (rule.ends_when && rule.ends_when.type !== 'end_of_session' && conditionMet(root, structuredClone(rule), null).done) {
       throw new Error(`Not recorded: "${endText(rule.ends_when)}" is already true, so the rule would end at once. Check the name or date.`);
     }
-    return { rule: saveRule(root, rule), old };
+    return { rule: saveRule(root, rule), old, rules };
   });
   if (result.duplicate) return done(root, `Already recorded: ${line(result.duplicate)} Nothing changed.`);
   if (result.close) return `A similar rule exists: ${line(result.close)}\nIf the new one replaces it, call remember again with supersedes "${result.close.id}". If both are true at once, call again with distinct true.`;
-  const { rule, old } = result;
+  const { rule, old, rules } = result;
+  inheritCount(root, rule, old, rules);
   if (old) retire(root, old, 'superseded', `replaced by ${rule.id}`, rule.id);
   const where = {
     written: 'It stays where it is written; the plugin now watches it.',
@@ -162,7 +174,7 @@ function remember(root, a) {
   }[channel(rule)];
   const notes = [`Recorded ${line(rule)}`, where];
   if (old) notes.push(`${old.id} is superseded.`);
-  if (rule.guard) notes.push('Breaking it asks the person first; the third time it is blocked.');
+  if (rule.guard) notes.push('Breaking it asks the person once; after that it is blocked.');
   if (a.replaces_line) notes.push(`Now delete or correct this outdated line with the Edit tool, so the instructions don't contradict each other: ${a.replaces_line}`);
   return done(root, notes.join('\n'));
 }
