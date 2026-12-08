@@ -1,0 +1,134 @@
+'use strict';
+// Ends rules whose condition is met, follows renames and marks rules stale when the code they point at is gone.
+const fs = require('fs');
+const path = require('path');
+const { git, head, branchTip, mainRefs, isAncestor, renamedTo } = require('./git');
+const { readRules, saveRule, loadState, updateState } = require('./store');
+const { globToRegex } = require('./match');
+const { compile, endText } = require('./compile');
+
+const hashOf = (root, p) => git(root, 'hash-object', '--', p);
+const lineCount = (root, p) => { try { return fs.readFileSync(path.resolve(root, p), 'utf8').split('\n').length; } catch { return 0; } };
+const symbolGone = (root, symbol) => head(root) !== null && git(root, 'grep', '-qwF', '--untracked', '-e', symbol, '--', '.', ':!.claude', ':!CLAUDE.md') === null;
+
+const exists = (root, p) => fs.existsSync(path.resolve(root, p));
+
+function trackedFiles(root) {
+  const out = git(root, 'ls-files', '-co', '--exclude-standard');
+  return out ? out.split('\n').filter((f) => exists(root, f)) : [];
+}
+
+// Recorded when a rule is made, so that later checks have something to compare against.
+function snapshot(root, rule) {
+  const globs = rule.scope?.paths || [];
+  const matchers = globs.map(globToRegex);
+  rule.anchors = trackedFiles(root).filter((f) => matchers.some((m) => m.test(f))).slice(0, 8).map((p) => ({ path: p, sha: hashOf(root, p), lines: lineCount(root, p) }));
+  rule.base = head(root);
+  if (rule.ends_when?.type === 'branch_merged') {
+    const tip = branchTip(root, rule.ends_when.value);
+    rule.ends_when.seen_unmerged = Boolean(tip) && !mainRefs(root, rule.ends_when.value).some((m) => isAncestor(root, tip, m));
+    if (tip) rule.ends_when.tip = tip;
+  }
+  return rule;
+}
+
+function branchMerged(root, rule) {
+  const e = rule.ends_when;
+  const current = branchTip(root, e.value);
+  const tip = current || e.tip;
+  const refs = mainRefs(root, e.value);
+  const merged = Boolean(tip) && refs.some((m) => isAncestor(root, tip, m));
+  let changed = false;
+  if (current && current !== e.tip) { e.tip = current; changed = true; }
+  // A new branch with no commits of its own counts as "merged" to git, so we must have seen it ahead first.
+  if (tip && !merged && !e.seen_unmerged) { e.seen_unmerged = true; changed = true; }
+  const name = e.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mergeCommit = rule.base && refs.some((m) => git(root, 'log', '--merges', '-E', '--format=%h',
+    `--grep=(branch '|from [^ ]+/)${name}('| |$)`, `${rule.base}..${m}`));
+  return { done: (merged && e.seen_unmerged) || Boolean(mergeCommit), changed };
+}
+
+function conditionMet(root, rule, session) {
+  const e = rule.ends_when;
+  if (!e) return { done: false };
+  switch (e.type) {
+    case 'branch_merged': return branchMerged(root, rule);
+    case 'file_exists': return { done: exists(root, e.value) };
+    case 'file_absent': return { done: !exists(root, e.value) };
+    case 'symbol_absent': return { done: symbolGone(root, e.value) };
+    case 'date_after': return { done: !Number.isNaN(Date.parse(e.value)) && Date.now() > Date.parse(e.value) + (e.value.length <= 10 ? 86400000 : 0) };
+    case 'end_of_session': return { done: Boolean(session && rule.source?.session && rule.source.session !== session) };
+    default: return { done: false };
+  }
+}
+
+// Returns { moved, missing } and rewrites the rule's paths when files were renamed.
+function followAnchors(root, rule) {
+  const moved = [], missing = [];
+  for (const anchor of rule.anchors || []) {
+    if (exists(root, anchor.path)) continue;
+    // `git diff -M` misses a plain `mv`, so also look for an identical file.
+    const to = renamedTo(root, rule.base, anchor.path)
+      || (anchor.sha && trackedFiles(root).filter((f) => path.extname(f) === path.extname(anchor.path)).find((f) => hashOf(root, f) === anchor.sha));
+    if (to && exists(root, to)) {
+      moved.push([anchor.path, to]);
+      anchor.path = to;
+    } else missing.push(anchor.path);
+  }
+  for (const [from, to] of moved) {
+    const repoint = (globs) => globs && globs.map((g) => {
+      if (g === from) return to;
+      const prefix = g.replace(/\/?\*.*$/, '');
+      const rest = g.slice(prefix.length);
+      if (!prefix || !from.startsWith(`${prefix}/`)) return g;
+      const tail = from.slice(prefix.length);
+      return to.endsWith(tail) ? to.slice(0, -tail.length) + rest : g;
+    });
+    if (rule.scope?.paths) rule.scope.paths = repoint(rule.scope.paths);
+    if (rule.guard?.paths) rule.guard.paths = repoint(rule.guard.paths);
+  }
+  return { moved, missing };
+}
+
+// Runs every check and returns plain-language notes about what changed.
+function refresh(root, { session } = {}) {
+  const rules = readRules(root);
+  if (!rules.length) return [];
+  const notes = [];
+  const current = session || loadState(root).session;
+  for (const rule of rules.filter((r) => r.status === 'active')) {
+    const { done, changed } = conditionMet(root, rule, current);
+    if (done) {
+      rule.status = 'expired';
+      rule.invalid_at = new Date().toISOString();
+      rule.ended_reason = `condition met: ${endText(rule.ends_when)}`;
+      saveRule(root, rule);
+      notes.push(`${rule.id} has ended (${rule.ended_reason}): "${rule.statement}" no longer applies.`);
+      continue;
+    }
+    const { moved, missing } = followAnchors(root, rule);
+    if (moved.length) notes.push(`${rule.id} now points at ${moved.map(([a, b]) => `${b} (was ${a})`).join(', ')}.`);
+    const symbol = rule.symbol && symbolGone(root, rule.symbol);
+    const allGone = symbol || ((rule.anchors || []).length > 0 && missing.length === rule.anchors.length);
+    // A heavily rewritten file may have outgrown the rule: ask once, keep applying it.
+    let rewritten = false;
+    for (const a of rule.anchors || []) {
+      const now = a.lines >= 20 && exists(root, a.path) ? lineCount(root, a.path) : 0;
+      if (!now || Math.abs(now - a.lines) / a.lines <= 0.5) continue;
+      notes.push(`${rule.id}: ${a.path} has changed a lot since "${rule.statement}" was agreed. Check it still holds.`);
+      Object.assign(a, { lines: now, sha: hashOf(root, a.path) });
+      rewritten = true;
+    }
+    if (allGone) {
+      rule.status = 'stale';
+      rule.ended_reason = `the code it points at is gone: ${symbol ? rule.symbol : missing.join(', ')}`;
+      notes.push(`${rule.id} is stale (${rule.ended_reason}): "${rule.statement}". Ask whether to keep, update or retire it (review_stale).`);
+    }
+    if (changed || moved.length || rewritten || allGone) saveRule(root, rule);
+  }
+  compile(root);
+  if (notes.length) updateState(root, (s) => { s.notices = [...s.notices, ...notes].slice(-10); });
+  return notes;
+}
+
+module.exports = { refresh, snapshot, conditionMet };

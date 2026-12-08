@@ -1,0 +1,60 @@
+'use strict';
+// Looks at instructions people wrote themselves: what they say, and whether what they name still exists.
+const fs = require('fs');
+const path = require('path');
+const { git } = require('./git');
+const { BLOCK } = require('./compile');
+
+function writtenFiles(root) {
+  const files = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'];
+  try {
+    for (const n of fs.readdirSync(path.join(root, '.claude', 'rules'))) if (n.endsWith('.md') && !n.startsWith('mem-')) files.push(`.claude/rules/${n}`);
+  } catch {}
+  return files.filter((f) => fs.existsSync(path.join(root, f)));
+}
+
+// Lines outside our generated block, with their line numbers.
+function writtenLines(root) {
+  return writtenFiles(root).flatMap((file) => {
+    const text = fs.readFileSync(path.join(root, file), 'utf8').replace(BLOCK, (b) => b.replace(/[^\n]/g, ''));
+    let fenced = false;
+    return text.split('\n').map((raw, i) => {
+      if (/^\s*```/.test(raw)) { fenced = !fenced; return null; }
+      return fenced || !raw.trim() || /^\s*(#|<!--)/.test(raw) ? null : { file, number: i + 1, text: raw.trim() };
+    }).filter(Boolean);
+  });
+}
+
+const instructionLines = (root) => writtenLines(root)
+  .filter((l) => /^([-*]|\d+\.)\s/.test(l.text) || /\b(always|never|don'?t|do not|must|use|run|keep|avoid|prefer)\b/i.test(l.text));
+
+function packageScripts(root) {
+  try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {}; } catch { return null; }
+}
+
+// Backticked paths and package scripts that are no longer there.
+function staleReferences(root) {
+  const scripts = packageScripts(root);
+  const tracked = (git(root, 'ls-files') || '').split('\n').filter(Boolean);
+  const out = [];
+  for (const l of writtenLines(root)) {
+    for (const [, ref] of l.text.matchAll(/`([^`]+)`/g)) {
+      const script = ref.match(/^(?:(?:npm|pnpm|yarn|bun) run |(?:pnpm|yarn) )([\w:.-]+)/);
+      if (script) {
+        const builtin = /^(install|add|remove|test|start|dlx|exec|create|init|why|up|update|audit|build)$/.test(script[1]) && !/ run /.test(ref);
+        if (scripts && !builtin && !scripts[script[1]]) out.push({ ...l, ref, problem: `package.json has no "${script[1]}" script` });
+        continue;
+      }
+      if (!/^[\w@.-]+(\/[\w@.[\]-]+)+\/?$|^[\w-]+\.(js|ts|tsx|jsx|py|go|rs|rb|java|json|ya?ml|toml|md|sh|sql|css|html)$/.test(ref)) continue;
+      if (fs.existsSync(path.join(root, ref)) || tracked.some((f) => f === ref || f.endsWith(`/${ref}`) || f.includes(`/${ref.replace(/\/$/, '')}/`))) continue;
+      // Only flag what git knows used to exist, so example names and URLs are left alone.
+      if (!git(root, 'log', '-1', '--format=%h', '--', ref, `*/${ref}`)) continue;
+      const moved = git(root, 'log', '-M', '--diff-filter=R', '--name-status', '--format=', '-50') || '';
+      const to = moved.split('\n').map((x) => x.split('\t')).find((x) => x[1] === ref || x[1]?.endsWith(`/${ref}`));
+      out.push({ ...l, ref, problem: to ? `${ref} moved to ${to[2]}` : `${ref} no longer exists` });
+    }
+  }
+  return out;
+}
+
+module.exports = { writtenLines, instructionLines, staleReferences };

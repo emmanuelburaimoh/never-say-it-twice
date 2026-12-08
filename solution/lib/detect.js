@@ -1,0 +1,12 @@
+'use strict';
+// A backstop: spots messages that probably carry a decision. Claude judges whether it is a lasting one.
+const DECISION = /\b(always|never|from now on|going forward|don'?t|do not|stop (using|doing|adding)|no more|we (use|prefer|agreed|decided|do not|don'?t)|let'?s (use|keep|stick)|use \S+ (instead|not)\b|instead of|not .{0,30} anymore|leave .{1,60} alone|hands off|(until|unless) .{3,}|for now|today only|this session|make sure|prefer|must(n'?t)?\b|should(n'?t)? (be|use|go))/i;
+// Wording that clearly outlives the current task. Only this holds the session open at the end.
+const LASTING = /\b(always|never|from now on|going forward|we (use|prefer|agreed|decided|never|always|don'?t)|leave .{1,60} alone|hands off|until .{3,}(merged|done|lands|ships|released|fixed)|today only|no more|not .{0,30} anymore)\b/i;
+const CORRECTION = /\b(i (already )?(told|said|asked) (you|that)|as i said|like i said|(you did|did) it again|not again|again\?|how many times|we talked about|i've said)\b/i;
+
+module.exports = {
+  isDecision: (text) => DECISION.test(text) || CORRECTION.test(text),
+  isLasting: (text) => LASTING.test(text) || CORRECTION.test(text),
+  isCorrection: (text) => CORRECTION.test(text),
+};

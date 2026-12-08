@@ -1,5 +1,5 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "A project memory for Claude Code: keeps decisions with who, when and why, brings them back where they apply, ends them when the code says so, and blocks rules that keep being broken."
 }

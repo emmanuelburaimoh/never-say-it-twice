@@ -1,0 +1,91 @@
+'use strict';
+// Rule files are the source of truth. Counters and the session log live in .state/ (not committed).
+const fs = require('fs');
+const path = require('path');
+const { makeScrubber } = require('./scrub');
+
+const memDir = (root) => path.join(root, '.claude', 'memory');
+const rulesDir = (root) => path.join(memDir(root), 'rules');
+const stateDir = (root) => path.join(memDir(root), '.state');
+const statePath = (root) => path.join(stateDir(root), 'state.json');
+
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+function ensureDirs(root) {
+  fs.mkdirSync(stateDir(root), { recursive: true });
+  const ignore = path.join(memDir(root), '.gitignore');
+  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '.state/\n');
+}
+
+// Hooks run in parallel, so every read-modify-write takes this lock.
+function withLock(root, fn) {
+  ensureDirs(root);
+  const lock = path.join(stateDir(root), 'lock');
+  const until = Date.now() + 3000;
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch {
+      let age = 0;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
+      if (age > 10000 || Date.now() > until) { try { fs.rmdirSync(lock); } catch {} continue; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
+}
+
+const emptyState = () => ({ session: null, violations: {}, hits: {}, failures: [], notices: [], pending: false, seen: {} });
+
+function loadState(root) {
+  try { return { ...emptyState(), ...JSON.parse(fs.readFileSync(statePath(root), 'utf8')) }; } catch { return emptyState(); }
+}
+
+function updateState(root, fn) {
+  return withLock(root, () => {
+    const state = loadState(root);
+    const result = fn(state);
+    writeAtomic(statePath(root), JSON.stringify(makeScrubber(root).deep(state), null, 1));
+    return result;
+  });
+}
+
+// Frontmatter lines are `key: <JSON>`, which is also valid YAML.
+function parseRule(text) {
+  const m = text.match(/^---\n([\s\S]*?)\n---/);
+  if (!m) return null;
+  const rule = {};
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^([a-z_]+):\s*(.*)$/);
+    if (!kv) continue;
+    try { rule[kv[1]] = JSON.parse(kv[2]); } catch { rule[kv[1]] = kv[2]; }
+  }
+  return rule.id && rule.statement ? rule : null;
+}
+
+function readRules(root) {
+  let names;
+  try { names = fs.readdirSync(rulesDir(root)); } catch { return []; }
+  return names.filter((n) => n.endsWith('.md')).sort().map((n) => {
+    const rule = parseRule(fs.readFileSync(path.join(rulesDir(root), n), 'utf8'));
+    return rule && Object.defineProperty(rule, 'file', { value: n, enumerable: false, writable: true });
+  }).filter(Boolean);
+}
+
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 6).join('-');
+
+function saveRule(root, rule) {
+  ensureDirs(root);
+  const clean = makeScrubber(root).deep({ ...rule });
+  const file = rule.file || `${clean.id}-${slug(clean.statement) || 'rule'}.md`;
+  const body = Object.entries(clean).map(([k, v]) => `${k}: ${JSON.stringify(v === undefined ? null : v)}`).join('\n');
+  writeAtomic(path.join(rulesDir(root), file), `---\n${body}\n---\n`);
+  return clean;
+}
+
+const nextId = (rules) => `R${String(rules.reduce((n, r) => Math.max(n, Number(r.id.slice(1)) || 0), 0) + 1).padStart(3, '0')}`;
+
+module.exports = { memDir, rulesDir, readRules, saveRule, nextId, loadState, updateState, withLock, writeAtomic };
