@@ -28,8 +28,14 @@ function writtenLines(root) {
 const instructionLines = (root) => writtenLines(root)
   .filter((l) => /^([-*]|\d+\.)\s/.test(l.text) || /\b(always|never|don'?t|do not|must|use|run|keep|avoid|prefer)\b/i.test(l.text));
 
+// Scripts of every tracked package.json, so monorepo sub-packages count.
 function packageScripts(root) {
-  try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {}; } catch { return null; }
+  const files = (git(root, 'ls-files', '--', 'package.json', '*/package.json') || 'package.json').split('\n').slice(0, 100);
+  let scripts = null;
+  for (const f of files) {
+    try { scripts = { ...scripts, ...JSON.parse(fs.readFileSync(path.join(root, f), 'utf8')).scripts }; } catch {}
+  }
+  return scripts;
 }
 
 // Backticked paths and package scripts that are no longer there.
@@ -41,7 +47,7 @@ function staleReferences(root) {
     for (const [, ref] of l.text.matchAll(/`([^`]+)`/g)) {
       const script = ref.match(/^(?:(?:npm|pnpm|yarn|bun) run |(?:pnpm|yarn) )([\w:.-]+)/);
       if (script) {
-        const builtin = /^(install|add|remove|test|start|dlx|exec|create|init|why|up|update|audit|build)$/.test(script[1]) && !/ run /.test(ref);
+        const builtin = /^(install|add|remove|test|start|dlx|exec|create|init|why|up|update|upgrade|audit|build|workspace|workspaces|global|link|unlink|publish|pack|outdated|list|ls|store|config|import|rebuild|prune|setup|env|info|version|cache|help)$/.test(script[1]) && !/ run /.test(ref);
         if (scripts && !builtin && !scripts[script[1]]) out.push({ ...l, ref, problem: `package.json has no "${script[1]}" script` });
         continue;
       }

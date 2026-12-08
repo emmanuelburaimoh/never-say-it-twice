@@ -5,8 +5,11 @@ const DECISION = /\b(always|never|from now on|going forward|don'?t|do not|stop (
 const LASTING = /\b(always|never|from now on|going forward|we (use|prefer|agreed|decided|never|always|don'?t)|leave .{1,60} alone|hands off|until .{3,}(merged|done|lands|ships|released|fixed)|today only|no more|not .{0,30} anymore)\b/i;
 const CORRECTION = /\b(i (already )?(told|said|asked) (you|that)|as i said|like i said|(you did|did) it again|not again|again\?|how many times|we talked about|i've said)\b/i;
 
+// A question asks about a decision, it does not make one.
+const isQuestion = (text) => /^\s*(why|what|who|when|how|where|is|are|do|does|did)\b[^.!]*\?\s*$/i.test(text);
+
 module.exports = {
-  isDecision: (text) => DECISION.test(text) || CORRECTION.test(text),
-  isLasting: (text) => LASTING.test(text) || CORRECTION.test(text),
+  isDecision: (text) => !isQuestion(text) && (DECISION.test(text) || CORRECTION.test(text)),
+  isLasting: (text) => !isQuestion(text) && (LASTING.test(text) || CORRECTION.test(text)),
   isCorrection: (text) => CORRECTION.test(text),
 };

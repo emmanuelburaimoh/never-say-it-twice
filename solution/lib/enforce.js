@@ -1,15 +1,45 @@
 'use strict';
 // Stops an action that breaks a rule: ask the person twice, then deny.
+const fs = require('fs');
+const path = require('path');
 const { readRules, updateState } = require('./store');
 const { matchesAny, relative, compileRegex } = require('./match');
 const { line, channel } = require('./compile');
 
 const DENY_FROM = 3;
 const EDIT_TOOLS = /^(Edit|Write|MultiEdit|NotebookEdit)$/;
-const WRITES = /(^|[|;&(]\s*)(sed\s+(-\S+\s+)*-i|tee\b|mv\b|rm\b|cp\b|truncate\b|dd\b|git\s+(checkout|restore|rm|mv)\b)|(^|[^0-9&>])>{1,2}\s*[^&\s]/;
+const CHANGES_ARGS = /^(sed\s+(\S+\s+)*?-i|tee\b|mv\b|rm\b|truncate\b|git\s+(checkout|restore|rm|mv)\b)/;
 
-const newText = (input) => [input.content, input.new_string, input.new_source, ...(input.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
-const segments = (command) => command.split(/&&|\|\||;|\n|\|/).map((s) => s.trim());
+// Splits on ; && || | but not inside quotes, and drops leading VAR=x, sudo and env.
+function segments(command) {
+  const parts = (String(command).match(/'[^']*'|"(?:\\.|[^"\\])*"|&&|\|\||[;|\n]|[^'";|&\n]+|./g) || []).reduce((out, t) => {
+    if (/^(&&|\|\||[;|\n])$/.test(t)) out.push(''); else out[out.length - 1] += t;
+    return out;
+  }, ['']);
+  return parts.map((s) => s.trim().replace(/^((\w+=\S*|sudo|env)\s+)+/, '')).filter(Boolean);
+}
+
+// The files a shell segment would change: redirect targets, and arguments of commands that write.
+function written(segment) {
+  const unquote = (t) => t.replace(/^['"]|['"]$/g, '');
+  const targets = [...segment.replace(/'[^']*'|"[^"]*"/g, (q) => q.replace(/>/g, ' ')).matchAll(/>{1,2}\s*([^\s&>]+)/g)].map((m) => m[1]);
+  const args = segment.replace(/\d?>{1,2}\s*&?[^\s]+/g, '').split(/\s+/);
+  if (CHANGES_ARGS.test(segment)) targets.push(...args.slice(1));
+  else if (args[0] === 'cp') targets.push(args[args.length - 1]);
+  return targets.map(unquote).filter((t) => t && !t.startsWith('-'));
+}
+
+// How many more matches the edit adds than were there before.
+function adds(root, tool, input, re) {
+  const count = (s) => (String(s || '').match(new RegExp(re.source, 'gm')) || []).length;
+  if (tool === 'Write') {
+    let before = '';
+    try { before = fs.readFileSync(path.resolve(root, input.file_path), 'utf8'); } catch {}
+    return count(input.content) > count(before);
+  }
+  const edits = input.edits || [input];
+  return edits.some((e) => count(e.new_string ?? e.new_source) > count(e.old_string));
+}
 
 function breaks(root, rule, tool, input) {
   const g = rule.guard;
@@ -19,14 +49,17 @@ function breaks(root, rule, tool, input) {
     if (!file || (!g.paths?.length && !g.content_regex)) return false;
     const rel = relative(root, file);
     if (rel.startsWith('.claude/memory/') || (g.paths?.length && !matchesAny(g.paths, rel))) return false;
-    if (g.content_regex) return Boolean(compileRegex(g.content_regex)?.test(newText(input)));
+    if (g.content_regex) {
+      const re = compileRegex(g.content_regex);
+      return Boolean(re) && adds(root, tool, input, re);
+    }
     return true;
   }
   if (tool === 'Bash') {
     const command = input.command || '';
     if (g.command_regex) return segments(command).some((s) => compileRegex(g.command_regex)?.test(s));
-    if (g.paths?.length && !g.content_regex && WRITES.test(command)) {
-      return command.split(/[\s'"=<>]+/).filter(Boolean).some((t) => matchesAny(g.paths, relative(root, t)));
+    if (g.paths?.length && !g.content_regex) {
+      return segments(command).some((s) => written(s).some((t) => matchesAny(g.paths, relative(root, t))));
     }
   }
   return false;

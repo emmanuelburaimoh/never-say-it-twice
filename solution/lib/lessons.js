@@ -6,7 +6,9 @@ const NOISE = /^(cd|ls|cat|echo|pwd|grep|rg|find|head|tail|which|git (status|dif
 const core = (c) => String(c).trim().replace(/^cd\s+\S+\s*&&\s*/, '').replace(/\s*(\d?>&?\d|\|\s*(head|tail)\b.*)$/g, '').trim();
 const FAMILY = [/test|jest|vitest|pytest|rspec/, /build|compile|tsc/, /lint|format|eslint|ruff|prettier/, /install|\badd\b/, /start|\bdev\b|serve/, /migrat|seed|\bdb\b/, /typecheck|mypy/];
 
-const related = (a, b) => FAMILY.some((f) => f.test(a) && f.test(b)) || a.split(/\s+/)[0] === b.split(/\s+/)[0];
+// Another way of doing the same job, not the same tool pointed at another file.
+const runner = (c) => c.split(/\s+/).filter((t) => !t.startsWith('-') && !/[/.]/.test(t)).join(' ');
+const related = (a, b) => FAMILY.some((f) => f.test(a) && f.test(b)) && runner(a) !== runner(b);
 
 function failed(root, command) {
   const cmd = core(command);

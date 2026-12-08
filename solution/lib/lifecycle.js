@@ -2,14 +2,24 @@
 // Ends rules whose condition is met, follows renames and marks rules stale when the code they point at is gone.
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
+const { createHash } = require('crypto');
 const { git, head, branchTip, mainRefs, isAncestor, renamedTo } = require('./git');
 const { readRules, saveRule, loadState, updateState } = require('./store');
 const { globToRegex } = require('./match');
 const { compile, endText } = require('./compile');
 
-const hashOf = (root, p) => git(root, 'hash-object', '--', p);
 const lineCount = (root, p) => { try { return fs.readFileSync(path.resolve(root, p), 'utf8').split('\n').length; } catch { return 0; } };
-const symbolGone = (root, symbol) => head(root) !== null && git(root, 'grep', '-qwF', '--untracked', '-e', symbol, '--', '.', ':!.claude', ':!CLAUDE.md') === null;
+// Exit status 1 means "no match"; any other failure must not end a rule.
+const symbolGone = (root, symbol) => head(root) !== null && spawnSync('git',
+  ['grep', '-qwF', '--untracked', '-e', symbol, '--', '.', ':!.claude', ':!CLAUDE.md'], { cwd: root, timeout: 5000 }).status === 1;
+// The same id git gives a file, without starting a process per file.
+const hashOf = (root, p) => {
+  try {
+    const body = fs.readFileSync(path.resolve(root, p));
+    return createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
+  } catch { return null; }
+};
 
 const exists = (root, p) => fs.existsSync(path.resolve(root, p));
 
@@ -69,7 +79,7 @@ function followAnchors(root, rule) {
     if (exists(root, anchor.path)) continue;
     // `git diff -M` misses a plain `mv`, so also look for an identical file.
     const to = renamedTo(root, rule.base, anchor.path)
-      || (anchor.sha && trackedFiles(root).filter((f) => path.extname(f) === path.extname(anchor.path)).find((f) => hashOf(root, f) === anchor.sha));
+      || (anchor.sha && trackedFiles(root).filter((f) => path.extname(f) === path.extname(anchor.path)).slice(0, 2000).find((f) => hashOf(root, f) === anchor.sha));
     if (to && exists(root, to)) {
       moved.push([anchor.path, to]);
       anchor.path = to;
@@ -109,7 +119,9 @@ function refresh(root, { session } = {}) {
     const { moved, missing } = followAnchors(root, rule);
     if (moved.length) notes.push(`${rule.id} now points at ${moved.map(([a, b]) => `${b} (was ${a})`).join(', ')}.`);
     const symbol = rule.symbol && symbolGone(root, rule.symbol);
-    const allGone = symbol || ((rule.anchors || []).length > 0 && missing.length === rule.anchors.length);
+    // A folder rule stays while anything still matches its globs.
+    const inUse = () => { const globs = (rule.scope?.paths || []).map(globToRegex); return trackedFiles(root).some((f) => globs.some((g) => g.test(f))); };
+    const allGone = symbol || ((rule.anchors || []).length > 0 && missing.length === rule.anchors.length && !inUse());
     // A heavily rewritten file may have outgrown the rule: ask once, keep applying it.
     let rewritten = false;
     for (const a of rule.anchors || []) {

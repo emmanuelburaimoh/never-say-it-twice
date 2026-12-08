@@ -18,7 +18,7 @@ Instructions already written in `CLAUDE.md` can be watched and enforced too, wit
 ## Install
 
 ```
-/plugin install never-say-it-twice --marketplace <owner>/<repo>
+/plugin install never-say-it-twice --marketplace emmanuelburaimoh/never-say-it-twice
 ```
 
 Needs git and Node.js on your `PATH` (tested with Node 22, macOS). No packages are installed.

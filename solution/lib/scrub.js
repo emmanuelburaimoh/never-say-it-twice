@@ -2,6 +2,7 @@
 // Removes secrets from anything the plugin is about to keep.
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const MARK = '[redacted]';
 const SECRET_NAME = /(key|token|secret|passw|pwd|credential|auth|private|dsn|database_url|connection)/i;
@@ -35,12 +36,26 @@ function envFiles(dir, depth, out) {
   return out;
 }
 
+// Words that are visibly part of the project (folder, file and branch names) are not secrets.
+function projectNames(root) {
+  try {
+    const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+    const names = new Set([path.basename(root)]);
+    for (const p of `${run(['ls-files'])}\n${run(['branch', '--format=%(refname:short)'])}`.split('\n')) {
+      for (const part of p.split('/')) { names.add(part); names.add(part.replace(/\.[^.]+$/, '')); }
+    }
+    return names;
+  } catch { return new Set(); }
+}
+
 function knownValues(root, env = process.env) {
   const values = new Set();
+  let names;
   const add = (name, raw) => {
     const v = String(raw).trim().replace(/^(['"])(.*)\1$/, '$2');
     if (!v || BORING.test(v)) return;
-    if ((SECRET_NAME.test(name) && v.length >= 4) || v.length >= 8) values.add(v);
+    if (SECRET_NAME.test(name)) { if (v.length >= 4) values.add(v); return; }
+    if (v.length >= 8 && !(names ||= projectNames(root)).has(v)) values.add(v);
   };
   for (const file of envFiles(root, 3, [])) {
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -48,12 +63,13 @@ function knownValues(root, env = process.env) {
       if (m) add(m[1], m[2].replace(/\s+#.*$/, ''));
     }
   }
-  for (const [name, v] of Object.entries(env)) if (v && SECRET_NAME.test(name) && !/^\//.test(v)) add(name, v);
+  for (const [name, v] of Object.entries(env)) if (v && SECRET_NAME.test(name) && !/author/i.test(name) && !/^\//.test(v)) add(name, v);
   return [...values].sort((a, b) => b.length - a.length);
 }
 
 function looksRandom(t) {
-  return t.length >= 24 && /[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t) && !/[/.\\]/.test(t);
+  // Identifiers like OAuth2TokenHandler have a digit or two; random keys have several, scattered.
+  return t.length >= 24 && /[a-z]/.test(t) && /[A-Z]/.test(t) && (t.match(/\d+/g) || []).length >= 3;
 }
 
 function makeScrubber(root, env) {

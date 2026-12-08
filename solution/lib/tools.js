@@ -3,8 +3,8 @@
 const { readRules, saveRule, nextId, loadState, updateState, withLock } = require('./store');
 const { git, userName } = require('./git');
 const { instructionLines } = require('./instructions');
-const { snapshot, refresh } = require('./lifecycle');
-const { compile, line, channel } = require('./compile');
+const { snapshot, refresh, conditionMet } = require('./lifecycle');
+const { compile, line, channel, endText } = require('./compile');
 const { overlap, words, compileRegex } = require('./match');
 
 const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).filter(Boolean);
@@ -88,7 +88,8 @@ function remember(root, a) {
     const active = rules.filter((r) => r.status === 'active');
     const old = a.supersedes ? find(root, a.supersedes) : null;
     if (!old) {
-      const same = active.find((r) => overlap(r.statement, a.statement).ratio === 1);
+      const plain = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const same = active.find((r) => plain(r.statement) === plain(a.statement));
       if (same) return { duplicate: same };
       const close = active.find((r) => overlap(r.statement, a.statement).ratio >= 0.5);
       if (close && !a.distinct) return { close };
@@ -96,6 +97,9 @@ function remember(root, a) {
     const rule = build(root, a);
     rule.id = nextId(rules);
     snapshot(root, rule);
+    if (rule.ends_when && rule.ends_when.type !== 'end_of_session' && conditionMet(root, structuredClone(rule), null).done) {
+      throw new Error(`Not recorded: "${endText(rule.ends_when)}" is already true, so the rule would end at once. Check the name or date.`);
+    }
     return { rule: saveRule(root, rule), old };
   });
   if (result.duplicate) return done(root, `Already recorded: ${line(result.duplicate)} Nothing changed.`);
@@ -119,7 +123,8 @@ const supersede = (root, a) => {
   const old = find(root, a.id);
   return remember(root, {
     kind: old.kind, why: old.why, paths: old.scope?.paths, commands: old.scope?.commands, tasks: old.scope?.tasks,
-    guard: old.guard || undefined, ends_when: old.ends_when || undefined, ...a, supersedes: old.id,
+    guard: old.guard || undefined, ends_when: old.ends_when || undefined,
+    rewrite: old.rewrite || undefined, symbol: old.symbol || undefined, ...a, supersedes: old.id,
   });
 };
 
