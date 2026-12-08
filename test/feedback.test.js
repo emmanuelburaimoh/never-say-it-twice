@@ -72,7 +72,7 @@ test('more ways of writing a protected file from the shell are caught', () => {
   ];
   const harmless = [
     `cat ${CSS}`, `python3 -c "print(open('${CSS}').read())"`, 'npx prettier --check .', 'npx prettier --write docs', 'rm -rf node_modules',
-    'rm -f docs/*.md', 'mv docs/a.md src/', 'git checkout main', 'perl -ne "print" src/app/globals.css',
+    'rm -f docs/*.md', 'mv docs/a.md src/', 'git checkout main', 'git restore --staged .', `git restore -S ${CSS}`, 'perl -ne "print" src/app/globals.css',
   ];
   const { breaks } = require(path.join(plugin, 'lib', 'enforce'));
   const [rule] = readRules(p.root);

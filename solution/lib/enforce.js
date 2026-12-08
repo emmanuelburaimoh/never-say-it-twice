@@ -44,6 +44,8 @@ function written(segment) {
   }
   const rest = args.slice(args[0] === 'git' ? 2 : 1);
   const add = (files, how, tree) => targets.push(...files.map((file) => ({ file, how, tree })));
+  // `git restore --staged` only unstages: the file stays as it is.
+  if (/^git\s+restore\b(?!.*\s(--worktree|-W)\b).*\s(--staged|-S)\b/.test(segment)) return targets;
   if (REMOVES.test(segment)) add(rest, 'remove', true);
   else if (MOVES.test(segment)) { add(rest.slice(0, -1), 'remove', true); add(rest.slice(-1), 'write'); }
   else if (IN_PLACE.test(segment)) add(rest, 'write');
