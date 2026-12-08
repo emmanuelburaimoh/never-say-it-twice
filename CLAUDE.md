@@ -14,6 +14,7 @@ node --test --test-name-pattern="job 6" test/*.test.js   # one test
 claude plugin validate solution          # validate the plugin manifest and components
 ./try-plugin ~/some-project              # run Claude there with only this plugin loaded
 ./try-plugin ~/some-project --resume     # claude options go after the folder
+./demo-project ~/nsit-demo               # make a throwaway project for manual testing and the video
 ./check                                  # pre-hand-in checks; fix every FAIL
 ```
 

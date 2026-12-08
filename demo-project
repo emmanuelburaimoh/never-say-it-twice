@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ./demo-project <folder>: makes a small shop project for trying the plugin and recording the demo.
+# Not under /tmp: Claude Code loads no CLAUDE.md or rules there.
+set -euo pipefail
+[ $# -eq 1 ] || { echo "Usage: ./demo-project <new folder>"; exit 2; }
+[ ! -e "$1" ] || { echo "$1 already exists: pick a new folder."; exit 2; }
+mkdir -p "$1/src/pages/checkout" "$1/docs"
+cd "$1"
+printf 'export function CheckoutPage() {\n  return "Pay now";\n}\n' > src/pages/checkout/index.js
+echo "# Demo shop" > docs/readme.md
+cat > package.json <<'JSON'
+{ "name": "demo-shop", "scripts": {
+  "test": "echo 'Use test:unit, the default runner is not set up' && exit 1",
+  "test:unit": "node -e \"require('assert').ok(true); console.log('unit tests passed')\"" } }
+JSON
+printf 'PAYMENT_KEY=demo-value-not-a-real-key-42\n' > .env
+echo .env > .gitignore
+git init -qb main
+git add -A
+git commit -qm "Demo shop"
+git checkout -qb redesign
+echo '// new checkout design' > src/pages/checkout/v2.js
+git add -A
+git commit -qm "Start the checkout redesign"
+git checkout -q main
+echo "Ready: now run ./try-plugin $PWD from the plugin repo."

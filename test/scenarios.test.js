@@ -174,6 +174,6 @@ test('the MCP server lists its tools and records a rule', () => {
   const r = spawnSync('node', [path.join(plugin, 'src', 'mcp.js')], { input: msgs.map((m) => JSON.stringify(m)).join('\n') + '\n', encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: p.root } });
   const replies = r.stdout.trim().split('\n').map(JSON.parse);
   assert.equal(replies.length, 3);
-  assert.equal(replies[1].result.tools.length, 7);
+  assert.equal(replies[1].result.tools.length, 9);
   assert.match(replies[2].result.content[0].text, /Recorded Tabs not spaces/);
 });

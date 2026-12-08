@@ -3,6 +3,8 @@
 const { readRules, saveRule, nextId, loadState, updateState, withLock } = require('./store');
 const { git, userName } = require('./git');
 const { instructionLines } = require('./instructions');
+const checks = require('./checks');
+const { replay: runReplay } = require('./replay');
 const { snapshot, refresh, conditionMet } = require('./lifecycle');
 const { compile, line, channel, endText } = require('./compile');
 const { overlap, words, compileRegex } = require('./match');
@@ -41,6 +43,7 @@ function build(root, a) {
   const written = a.from_claude_md ? author(root, String(a.statement)) : null;
   return {
     id: null,
+    session_number: loadState(root).sessions,
     statement: String(a.statement).trim(),
     why: a.why ? String(a.why).trim() : null,
     kind,
@@ -185,4 +188,11 @@ function review_stale(root, a) {
   return done(root, `${rule.id} is active again.`);
 }
 
-module.exports = { remember, supersede, expire, enforce, why, list_rules, review_stale, END_TYPES };
+const back_with_check = (root, a) => {
+  const file = checks.write(root, find(root, a.id));
+  return `Written. Run it with: node ${file} (add a base ref such as origin/main in CI). It passes once the rule ends. Offer to add it to the project's pre-commit hook or CI.`;
+};
+
+const replay = (root, a) => runReplay(root, String(a.id).toUpperCase(), String(a.prompt));
+
+module.exports = { remember, supersede, expire, enforce, why, list_rules, review_stale, back_with_check, replay, END_TYPES };

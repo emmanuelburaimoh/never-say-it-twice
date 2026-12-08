@@ -7,7 +7,7 @@ const { createHash } = require('crypto');
 const { git, head, branchTip, mainRefs, isAncestor, renamedTo } = require('./git');
 const { readRules, saveRule, loadState, updateState } = require('./store');
 const { globToRegex } = require('./match');
-const { compile, endText } = require('./compile');
+const { compile, endText, channel } = require('./compile');
 
 const lineCount = (root, p) => { try { return fs.readFileSync(path.resolve(root, p), 'utf8').split('\n').length; } catch { return 0; } };
 // Exit status 1 means "no match"; any other failure must not end a rule.
@@ -143,4 +143,18 @@ function refresh(root, { session } = {}) {
   return notes;
 }
 
-module.exports = { refresh, snapshot, conditionMet };
+const UNUSED_AFTER = 10;
+
+// Rules we can see being used (by folder or task), never loaded in many sessions. Guarded rules are exempt.
+function proposeRetiring(root) {
+  const candidates = readRules(root).filter((r) => r.status === 'active' && !r.guard && !r.rewrite
+    && ['paths', 'tasks'].includes(channel(r)));
+  if (!candidates.length) return [];
+  return updateState(root, (s) => {
+    const due = candidates.filter((r) => !s.hits[r.id] && !s.proposed[r.id] && s.sessions - (r.session_number ?? s.sessions) >= UNUSED_AFTER);
+    for (const r of due) s.proposed[r.id] = true;
+    return due;
+  });
+}
+
+module.exports = { refresh, snapshot, conditionMet, proposeRetiring, UNUSED_AFTER };

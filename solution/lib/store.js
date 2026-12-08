@@ -38,7 +38,7 @@ function withLock(root, fn) {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
 }
 
-const emptyState = () => ({ session: null, violations: {}, hits: {}, failures: [], notices: [], pending: false, seen: {} });
+const emptyState = () => ({ session: null, violations: {}, hits: {}, failures: [], notices: [], pending: false, seen: {}, sessions: 0, proposed: {} });
 
 function loadState(root) {
   try { return { ...emptyState(), ...JSON.parse(fs.readFileSync(statePath(root), 'utf8')) }; } catch { return emptyState(); }

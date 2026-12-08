@@ -15,13 +15,20 @@ A Claude Code plugin that gives a project a memory: what was agreed, who agreed 
 
 Instructions already written in `CLAUDE.md` can be watched and enforced too, without rewriting them.
 
+### Beyond the six jobs
+
+- **Command rewrite:** a command known to fail is replaced by the one that works, and you confirm it.
+- **Retiring rules:** a folder or task rule that has not come up in 10 sessions is proposed for retirement. Nothing is removed without you.
+- **Checks:** ask Claude to back a rule with a check, and it writes a script for pre-commit or CI that fails on new violations and passes once the rule ends.
+- **Replay:** ask Claude to replay a task with and without a rule, to see whether the rule changes anything.
+
 ## Install
 
 ```
 /plugin install never-say-it-twice --marketplace emmanuelburaimoh/never-say-it-twice
 ```
 
-Needs git and Node.js on your `PATH` (tested with Node 22, macOS). No packages are installed.
+Needs git and Node.js on your `PATH` (tested with Node 22 on macOS and Node 20 on Linux). No packages are installed.
 
 ## What it writes, and where
 
@@ -31,20 +38,25 @@ All inside your project, and only once there is something to remember.
 |---|---|---|
 | `.claude/memory/rules/*.md` | One file per rule, ended ones included | Yes |
 | `.claude/rules/mem-*.md` | Generated folder rules | Yes |
+| `.claude/memory/checks/*.js` | Check scripts, only when you ask for one | Yes |
 | `CLAUDE.md` | Only the block between `<!-- mem:begin -->` and `<!-- mem:end -->` | Yes |
 | `.claude/memory/.state/` | Counters and recent failed commands | No (ignored automatically) |
+
+A replay also makes temporary copies of the project under `~/.cache/never-say-it-twice/` and deletes them when it finishes.
 
 ## Secrets, network and permissions
 
 - Everything is scrubbed before it is written: values from your `.env` files and secret-named environment variables, common key formats and "password is …" phrasing. Prompts and command output are not stored. Claude is stopped from writing a secret into `CLAUDE.md` or the rule files.
 - Scrubbing is pattern based. A secret that is in no `.env` file and looks like an ordinary word can get through.
-- No network calls and no model calls of its own: it works through the Claude session you are already in.
-- It approves its own memory tools without asking. It never approves anything else.
+- The plugin makes no network calls. It works through the Claude session you are already in, with one exception:
+- **Replay**, only when you ask for it, runs `claude -p` twice on your account. The copies leave out `.env` and key files, and those runs cannot use the shell or the web, and load no hooks.
+- It approves its own memory tools without asking, except replay. It never approves anything else.
 
 ## Development
 
 ```
 node --test test/*.test.js
-./try-plugin ~/some-project
+./demo-project ~/nsit-demo     # a small project to try it on
+./try-plugin ~/nsit-demo
 ./check
 ```

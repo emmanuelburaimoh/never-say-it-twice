@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('../lib/store');
-const { refresh } = require('../lib/lifecycle');
+const { refresh, proposeRetiring, UNUSED_AFTER } = require('../lib/lifecycle');
 const { channel, line } = require('../lib/compile');
 const { check } = require('../lib/enforce');
 const detect = require('../lib/detect');
@@ -26,7 +26,12 @@ function takeNotices(root) {
 
 function sessionStart(root, input) {
   if (hasMemory(root)) {
-    store.updateState(root, (s) => { s.session = input.session_id; s.pending = false; s.lesson = false; });
+    store.updateState(root, (s) => {
+      if (input.source !== 'compact' && s.session !== input.session_id) s.sessions += 1;
+      s.session = input.session_id;
+      s.pending = false;
+      s.lesson = false;
+    });
     refresh(root, { session: input.session_id });
   }
   const notes = takeNotices(root);
@@ -38,6 +43,8 @@ function sessionStart(root, input) {
   if (notes.length) parts.push(`Changed since last time:\n${notes.join('\n')}`);
   const unseen = stale.filter((r) => !notes.some((n) => n.startsWith(r.id)));
   if (unseen.length) parts.push(`Stale, waiting for a decision: ${unseen.map((r) => `${r.id} "${r.statement}"`).join('; ')}`);
+  const unused = hasMemory(root) ? proposeRetiring(root) : [];
+  if (unused.length) parts.push(`These have never come up in ${UNUSED_AFTER} sessions: ${unused.map((r) => `${r.id} "${r.statement}"`).join('; ')}. Mention it and ask whether to retire them (expire).`);
   const outdated = staleReferences(root).slice(0, 5);
   if (outdated.length) parts.push(`Written instructions that no longer match the code. Tell the person and offer to fix the line:\n${outdated.map((o) => `${o.file}:${o.number} ${o.problem} ("${o.text}")`).join('\n')}`);
   const tracked = rules.filter((r) => r.origin === 'claude-md').length;
@@ -93,7 +100,8 @@ function leaks(root, input) {
 
 function preToolUse(root, input) {
   const answer = (h) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...h } });
-  if (input.tool_name.startsWith(TOOL)) {
+  // replay costs model calls, so it goes through the normal permission prompt.
+  if (input.tool_name.startsWith(TOOL) && input.tool_name !== `${TOOL}replay`) {
     store.updateState(root, (s) => { s.session = input.session_id; });
     return answer({ permissionDecision: 'allow' });
   }

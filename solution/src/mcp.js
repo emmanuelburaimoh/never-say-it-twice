@@ -48,12 +48,14 @@ const TOOLS = {
   expire: ['Lift a rule, when the person says it no longer applies.', object({ id: str(''), reason: str('') }, ['id'])],
   enforce: ['Make an existing rule block the action that breaks it.', object({ id: str(''), guard }, ['id', 'guard'])],
   list_rules: ['List recorded rules.', object({ all: { type: 'boolean', description: 'Include ended rules' } })],
+  back_with_check: ['Generate a script that fails when a rule about files is broken, for pre-commit or CI.', object({ id: str('') }, ['id'])],
+  replay: ['Only when the person asks: run a task twice with claude -p, with and without a rule, to see if the rule changes the outcome. Costs two model runs.', object({ id: str(''), prompt: str('The task to replay') }, ['id', 'prompt'])],
   review_stale: ['Settle a stale rule.', object({ id: str(''), action: { type: 'string', enum: ['keep', 'update', 'retire'] }, paths: strs('New globs, for update') }, ['id', 'action'])],
 };
 
 const send = (id, body) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, ...body })}\n`);
 
-readline.createInterface({ input: process.stdin }).on('line', (raw) => {
+readline.createInterface({ input: process.stdin }).on('line', async (raw) => {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
   const { id, method, params } = msg;
@@ -65,7 +67,7 @@ readline.createInterface({ input: process.stdin }).on('line', (raw) => {
   } else if (method === 'tools/call') {
     try {
       if (!TOOLS[params.name]) throw new Error(`Unknown tool ${params.name}`);
-      send(id, { result: { content: [{ type: 'text', text: tools[params.name](root, params.arguments || {}) }] } });
+      send(id, { result: { content: [{ type: 'text', text: await tools[params.name](root, params.arguments || {}) }] } });
     } catch (err) {
       send(id, { result: { content: [{ type: 'text', text: err.message }], isError: true } });
     }
