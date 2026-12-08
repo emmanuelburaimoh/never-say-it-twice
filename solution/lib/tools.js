@@ -5,7 +5,7 @@ const { git, userName, branchTip } = require('./git');
 const { instructionLines } = require('./instructions');
 const checks = require('./checks');
 const { replay: runReplay } = require('./replay');
-const { snapshot, refresh, conditionMet } = require('./lifecycle');
+const { snapshot, refresh, conditionMet, symbolGone } = require('./lifecycle');
 const { compile, line, channel, endText } = require('./compile');
 const { overlap, words, compileRegex } = require('./match');
 
@@ -68,7 +68,8 @@ function build(root, a) {
   const guard = {};
   const guardPaths = list(g.paths || g.path_glob);
   if (guardPaths.length) guard.paths = guardPaths;
-  else if (paths.length && (kind === 'prohibition' || g.content_regex)) guard.paths = paths;
+  // With a command pattern, the paths only say where the rule is relevant: edits there are fine.
+  else if (paths.length && (g.content_regex || (kind === 'prohibition' && !g.command_regex))) guard.paths = paths;
   for (const key of ['command_regex', 'content_regex']) {
     if (!g[key]) continue;
     if (!compileRegex(g[key])) throw new Error(`guard.${key} is not a valid regular expression: ${g[key]}`);
@@ -168,9 +169,12 @@ function remember(root, a) {
 
 const supersede = (root, a) => {
   const old = find(root, a.id);
+  const { paths: oldPaths, ...rest } = old.guard || {};
+  // New paths move the guard with them.
+  const kept = a.paths ? rest : old.guard || {};
   return remember(root, {
     kind: old.kind, why: old.why, paths: old.scope?.paths, commands: old.scope?.commands, tasks: old.scope?.tasks,
-    guard: old.guard || undefined, ends_when: old.ends_when || undefined,
+    guard: Object.keys(kept).length ? kept : undefined, ends_when: old.ends_when || undefined,
     rewrite: old.rewrite || undefined, symbol: old.symbol || undefined, ...a, supersedes: old.id,
   });
 };
@@ -186,6 +190,7 @@ function enforce(root, a) {
   const built = build(root, { statement: rule.statement, kind: 'prohibition', paths: rule.scope?.paths, guard: a.guard });
   if (!built.guard) throw new Error('guard needs paths, command_regex or content_regex');
   rule.guard = built.guard;
+  rule.rewrite = null; // a rule that blocks no longer offers a replacement
   saveRule(root, rule);
   return done(root, `${rule.id} is now enforced.`);
 }
@@ -227,6 +232,7 @@ function review_stale(root, a) {
   }
   rule.status = 'active';
   delete rule.ended_reason;
+  if (rule.symbol && symbolGone(root, rule.symbol)) rule.symbol = null;
   snapshot(root, rule);
   saveRule(root, rule);
   return done(root, `${rule.id} is active again.`);

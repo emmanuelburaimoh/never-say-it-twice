@@ -38,8 +38,24 @@ function line(rule) {
   return `${parts.join(' ')} (${meta.join(', ')})`.replace(/<!--|-->/g, '').replace(/\s+/g, ' ');
 }
 
+// Where to write: the file itself, or what it links to if that is inside the project.
+function target(root, file) {
+  try {
+    if (!fs.lstatSync(file).isSymbolicLink()) return file;
+    const real = fs.realpathSync(file);
+    return real.startsWith(fs.realpathSync(root) + path.sep) ? real : null;
+  } catch (err) { return err.code === 'ENOENT' && !fs.existsSync(path.dirname(file)) ? null : file; }
+}
+
 function compileClaudeMd(root, rules) {
-  const file = path.join(root, 'CLAUDE.md');
+  const file = target(root, path.join(root, 'CLAUDE.md'));
+  // CLAUDE.md links somewhere we must not write: a rules file without paths always loads too.
+  const fallback = path.join(root, '.claude', 'rules', 'mem-project.md');
+  if (!file) {
+    if (rules.length) writeAtomic(fallback, `${rules.map((r) => `- ${line(r)}`).join('\n')}\n`);
+    else fs.rmSync(fallback, { force: true });
+    return;
+  }
   const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const lines = rules.map((r) => `- ${line(r)}`);
   if (lines.length > MAX_LINES) lines.splice(MAX_LINES - 1, Infinity, `- ${rules.length - MAX_LINES + 1} more rules: ask the memory tool list_rules.`);

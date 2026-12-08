@@ -20,10 +20,12 @@ if (!file || !/^status: "active"$/m.test(fs.readFileSync(path.join(rules, file),
 ${globToRegex.toString()}
 const paths = ${JSON.stringify(paths)};
 const content = ${content ? `new RegExp(${JSON.stringify(content)})` : 'null'};
-const base = process.argv[2] || 'HEAD';
+const ref = process.argv[2] || 'HEAD';
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 }).split('\\n').filter(Boolean);
+// Compare with where the branch left the base, not with what happened there since.
+const base = git('merge-base', ref, 'HEAD')[0] || ref;
 const untracked = new Set(git('ls-files', '-o', '--exclude-standard'));
-const changed = [...new Set([...git('diff', '--name-only', base), ...untracked])]
+const changed = [...new Set([...git('diff', '--relative', '--name-only', base), ...untracked])]
   .filter((f) => !f.startsWith('.claude/') && f !== 'CLAUDE.md' && (!paths || paths.some((g) => globToRegex(g).test(f))));
 const added = (f) => (untracked.has(f)
   ? fs.readFileSync(path.join(root, f), 'utf8').split('\\n')

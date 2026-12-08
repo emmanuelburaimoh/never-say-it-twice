@@ -18,8 +18,9 @@ function writeAtomic(file, text) {
 
 function ensureDirs(root) {
   fs.mkdirSync(stateDir(root), { recursive: true });
-  const ignore = path.join(memDir(root), '.gitignore');
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '.state/\n');
+  // Ignores itself too, so a project with only counters stays clean in git.
+  const ignore = path.join(stateDir(root), '.gitignore');
+  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n');
 }
 
 // Hooks run in parallel, so every read-modify-write takes this lock.
@@ -38,7 +39,7 @@ function withLock(root, fn) {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
 }
 
-const emptyState = () => ({ session: null, violations: {}, hits: {}, failures: [], notices: [], pending: false, seen: {}, sessions: 0, proposed: {} });
+const emptyState = () => ({ session: null, violations: {}, hits: {}, failures: [], notices: [], pending: false, seen: {}, sessions: 0, proposed: {}, alive: {} });
 
 function loadState(root) {
   try { return { ...emptyState(), ...JSON.parse(fs.readFileSync(statePath(root), 'utf8')) }; } catch { return emptyState(); }
@@ -74,7 +75,7 @@ function sanitize(rule) {
 
 // Frontmatter lines are `key: <JSON>`, which is also valid YAML.
 function parseRule(text) {
-  const m = text.match(/^---\n([\s\S]*?)\n---/);
+  const m = text.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
   if (!m) return null;
   const rule = {};
   for (const line of m[1].split('\n')) {
@@ -98,7 +99,13 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 
 function saveRule(root, rule) {
   ensureDirs(root);
-  const clean = makeScrubber(root).deep({ ...rule });
+  const scrub = makeScrubber(root);
+  const clean = scrub.deep({ ...rule });
+  // Patterns and globs are code: the guessing rules would silently change what they match.
+  const exact = (v) => (Array.isArray(v) ? v.map(exact) : typeof v === 'string' && !scrub.holdsSecret(v) ? v : scrub.deep(v));
+  for (const [field, keys] of [['guard', ['command_regex', 'content_regex', 'paths']], ['scope', ['commands', 'paths']]]) {
+    for (const key of keys) if (rule[field]?.[key]) clean[field][key] = exact(rule[field][key]);
+  }
   const file = rule.file || `${clean.id}-${slug(clean.statement) || 'rule'}.md`;
   const body = Object.entries(clean).map(([k, v]) => `${k}: ${JSON.stringify(v === undefined ? null : v)}`).join('\n');
   writeAtomic(path.join(rulesDir(root), file), `---\n${body}\n---\n`);
@@ -107,4 +114,19 @@ function saveRule(root, rule) {
 
 const nextId = (rules) => `R${String(rules.reduce((n, r) => Math.max(n, Number(r.id.slice(1)) || 0), 0) + 1).padStart(3, '0')}`;
 
-module.exports = { memDir, rulesDir, readRules, saveRule, nextId, loadState, updateState, withLock, writeAtomic };
+// Two branches can each record R001, and git merges both files without complaint.
+function renumberDuplicates(root) {
+  const rules = readRules(root);
+  const seen = new Set();
+  for (const rule of [...rules].sort((a, b) => String(a.said_at).localeCompare(String(b.said_at)))) {
+    if (!seen.has(rule.id)) { seen.add(rule.id); continue; }
+    const old = path.join(rulesDir(root), rule.file);
+    rule.id = nextId(rules);
+    rule.file = null;
+    saveRule(root, rule);
+    fs.unlinkSync(old);
+    seen.add(rule.id);
+  }
+}
+
+module.exports = { renumberDuplicates, memDir, rulesDir, readRules, saveRule, nextId, loadState, updateState, withLock, writeAtomic };

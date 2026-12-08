@@ -49,7 +49,7 @@ function adds(root, tool, input, re) {
   return edits.some((e) => count(e.new_string ?? e.new_source) > count(e.old_string));
 }
 
-function breaks(root, rule, tool, input) {
+function breaks(root, rule, tool, input, cwd = root) {
   const g = rule.guard;
   if (!g) return false;
   if (EDIT_TOOLS.test(tool)) {
@@ -67,7 +67,13 @@ function breaks(root, rule, tool, input) {
     const command = input.command || '';
     if (g.command_regex) return segments(command).some((s) => compileRegex(g.command_regex)?.test(s));
     if (g.paths?.length && !g.content_regex) {
-      return segments(command).some((s) => written(s).some((t) => matchesAny(g.paths, relative(root, t))));
+      // Follow `cd`, so a path is judged from where the command would really run.
+      let dir = path.resolve(root, cwd);
+      return segments(command).some((s) => {
+        const cd = s.match(/^\(?\s*(?:cd|pushd)\s+["']?([^"')\s]+)/);
+        if (cd) { dir = path.resolve(dir, cd[1]); return false; }
+        return written(s).some((t) => matchesAny(g.paths, relative(root, path.resolve(dir, t))));
+      });
     }
   }
   return false;
@@ -86,11 +92,13 @@ function rewrite(command, rules) {
 }
 
 // Returns the PreToolUse answer, or null to let the call through untouched.
-function check(root, tool, input) {
+function check(root, tool, input, cwd) {
   const rules = readRules(root).filter((r) => r.status === 'active');
-  const broken = rules.filter((r) => !r.rewrite && breaks(root, r, tool, input));
+  const broken = rules.filter((r) => !r.rewrite && breaks(root, r, tool, input, cwd));
   if (broken.length) {
-    const counts = updateState(root, (s) => broken.map((r) => (s.violations[r.id] = (s.violations[r.id] || 0) + 1)));
+    // Failing to count must never let the action through.
+    let counts = broken.map(() => 1);
+    try { counts = updateState(root, (s) => broken.map((r) => (s.violations[r.id] = (s.violations[r.id] || 0) + 1))); } catch {}
     const deny = counts.some((n) => n >= DENY_FROM);
     const why = broken.map((r, i) => `${line(r)} Attempt ${counts[i]} against this rule.`).join('\n');
     return {

@@ -29,6 +29,7 @@ function sessionStart(root, input) {
     store.updateState(root, (s) => {
       if (input.source !== 'compact' && s.session !== input.session_id) s.sessions += 1;
       s.session = input.session_id;
+      s.alive[input.session_id] = Date.now();
       s.pending = false;
       s.lesson = false;
     });
@@ -66,7 +67,7 @@ function relevantTo(prompt, rules) {
 function userPrompt(root, input) {
   const prompt = String(input.prompt || '');
   if (hasMemory(root)) {
-    store.updateState(root, (s) => { s.session = input.session_id; });
+    store.updateState(root, (s) => { s.session = input.session_id; s.alive[input.session_id] = Date.now(); });
     refresh(root, { session: input.session_id });
   }
   const parts = takeNotices(root);
@@ -109,7 +110,7 @@ function preToolUse(root, input) {
     return answer({ permissionDecision: 'deny', permissionDecisionReason: 'That would write a secret into an instruction file. Refer to it by its variable name instead.' });
   }
   if (!hasMemory(root)) return null;
-  const result = check(root, input.tool_name, input.tool_input || {});
+  const result = check(root, input.tool_name, input.tool_input || {}, input.cwd);
   return result ? answer(result) : null;
 }
 
@@ -159,7 +160,13 @@ function preCompact(root) {
   return null;
 }
 
+function sessionEnd(root, input) {
+  if (hasMemory(root)) store.updateState(root, (s) => { delete s.alive[input.session_id]; });
+  return null;
+}
+
 const HANDLERS = {
+  SessionEnd: sessionEnd,
   SessionStart: sessionStart,
   UserPromptSubmit: userPrompt,
   PreToolUse: preToolUse,

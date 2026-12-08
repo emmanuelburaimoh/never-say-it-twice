@@ -76,7 +76,10 @@ function knownValues(root, env, paths) {
   // A value may be quoted over several lines, as private keys often are.
   const assignment = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*[=:][ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\n]*))/gm;
   for (const file of envFiles(root, 5, [])) {
-    for (const m of fs.readFileSync(file, 'utf8').matchAll(assignment)) {
+    // A dangling link or an unreadable file must not stop everything else.
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch {}
+    for (const m of text.matchAll(assignment)) {
       const value = m[2] ?? m[3] ?? m[4].replace(/\s+#.*$/, '');
       add(m[1], value);
       for (const part of value.split(/\n|\\n/)) if (part !== value && part.length >= 16 && !part.startsWith('-----')) add(m[1], part);
@@ -102,14 +105,20 @@ function makeScrubber(root, env = process.env) {
   let cache;
   const paths = () => (cache ||= projectPaths(root));
   const removers = knownValues(root, env, paths).map(remover);
-  const redact = (s) => {
+  // Real values and key formats only, without the guesswork below.
+  const certain = (s) => {
     let out = s;
     for (const remove of removers) out = remove(out);
     for (const re of PATTERNS) out = out.replace(re, MARK);
+    return out;
+  };
+  const redact = (s) => {
+    let out = certain(s);
     // "password is hunter2", "API_KEY=abc123": keep the label, drop the value.
     out = out.replace(
       /((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*["']?\s*(?:is\b|=|:)\s*["']?)([^\s"',;]{4,})/gi,
-      (all, label, v) => (/[\d!@#$%^&*+=]/.test(v) && v !== MARK ? label + MARK : all));
+      // "$DB_PASS" and "process.env.TOKEN" name a secret without being one.
+      (all, label, v) => (/[\d!@#$%^&*+=]/.test(v) && v !== MARK && !/^(\$|<|process\.env|os\.environ|env\.|ENV\[)/.test(v) ? label + MARK : all));
     return out.replace(/[A-Za-z0-9_+=-]{24,}/g, (t) => (looksRandom(t) ? MARK : t));
   };
   const text = (s) => {
@@ -131,7 +140,7 @@ function makeScrubber(root, env = process.env) {
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]));
     return v;
   };
-  return { text, deep, hasSecret: (s) => text(s) !== String(s) };
+  return { text, deep, hasSecret: (s) => text(s) !== String(s), holdsSecret: (s) => certain(String(s)) !== String(s) };
 }
 
 module.exports = { makeScrubber, MARK };

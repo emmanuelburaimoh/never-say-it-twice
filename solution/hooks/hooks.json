@@ -1,5 +1,8 @@
 {
   "hooks": {
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/src/hook.js\"", "timeout": 5 }] }
+    ],
     "SessionStart": [
       {
         "hooks": [

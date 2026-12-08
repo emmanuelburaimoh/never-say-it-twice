@@ -32,7 +32,7 @@ Needs git and Node.js on your `PATH` (tested with Node 22 on macOS and Node 20 o
 
 ## What it writes, and where
 
-All inside your project, and only once there is something to remember.
+All inside your project, and nothing until there is something to remember. After a failed command only the ignored `.state/` folder appears.
 
 | Path | What | Commit it? |
 |---|---|---|

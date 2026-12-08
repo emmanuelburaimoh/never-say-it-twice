@@ -5,7 +5,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { createHash } = require('crypto');
 const { git, head, branchTip, mainRefs, isAncestor, renamedTo, currentBranch } = require('./git');
-const { readRules, saveRule, loadState, updateState } = require('./store');
+const { readRules, saveRule, loadState, updateState, renumberDuplicates } = require('./store');
 const { globToRegex } = require('./match');
 const { compile, endText, channel } = require('./compile');
 
@@ -93,7 +93,12 @@ function conditionMet(root, rule, session) {
       const at = Date.parse(e.value.length <= 10 ? `${e.value}T23:59:59.999` : e.value);
       return { done: !Number.isNaN(at) && Date.now() > at };
     }
-    case 'end_of_session': return { done: Boolean(session && rule.source?.session && rule.source.session !== session) };
+    case 'end_of_session': {
+      const owner = rule.source?.session;
+      // Another window still open on that session keeps its rule. A crashed one is forgotten after 12 hours.
+      const running = Date.now() - (loadState(root).alive[owner] || 0) < 12 * 3600e3;
+      return { done: Boolean(session && owner && owner !== session && !running) };
+    }
     default: return { done: false };
   }
 }
@@ -101,6 +106,7 @@ function conditionMet(root, rule, session) {
 // Returns { moved, missing } and rewrites the rule's paths when files were renamed.
 function followAnchors(root, rule) {
   const moved = [], missing = [];
+  let repointed = false;
   for (const anchor of rule.anchors || []) {
     if (exists(root, anchor.path)) continue;
     // `git diff -M` misses a plain `mv`, so also look for an identical file.
@@ -116,33 +122,54 @@ function followAnchors(root, rule) {
       const prefix = g.replace(/\/?\*.*$/, '');
       const rest = g.slice(prefix.length);
       if (!prefix || !from.startsWith(`${prefix}/`)) return g;
+      // One file leaving a folder does not move the rule while the folder is still in use.
+      const matcher = globToRegex(g);
+      if (trackedFiles(root).some((f) => matcher.test(f))) return g;
       const tail = from.slice(prefix.length);
       return to.endsWith(tail) ? to.slice(0, -tail.length) + rest : g;
     });
+    const before = JSON.stringify(rule.scope?.paths);
     if (rule.scope?.paths) rule.scope.paths = repoint(rule.scope.paths);
+    repointed ||= before !== JSON.stringify(rule.scope?.paths);
     if (rule.guard?.paths) rule.guard.paths = repoint(rule.guard.paths);
   }
-  return { moved, missing };
+  return { moved, missing, repointed };
 }
 
 // Runs every check and returns plain-language notes about what changed.
 function refresh(root, { session } = {}) {
+  renumberDuplicates(root);
   const rules = readRules(root);
   if (!rules.length) return [];
   const notes = [];
   const current = session || loadState(root).session;
+  const branch = currentBranch(root);
+  // Checking out another branch can bring files back: undo what only held over there.
+  for (const rule of rules.filter((r) => r.status === 'stale' || (r.status === 'expired' && r.ended_on !== undefined))) {
+    const back = rule.status === 'stale'
+      ? (rule.anchors || []).some((a) => exists(root, a.path)) && !(rule.symbol && symbolGone(root, rule.symbol))
+      : rule.ended_on !== branch && !conditionMet(root, rule, current).done;
+    if (!back) continue;
+    Object.assign(rule, { status: 'active', invalid_at: null });
+    delete rule.ended_reason;
+    delete rule.ended_on;
+    saveRule(root, rule);
+    notes.push(`${rule.id} applies again on this branch: "${rule.statement}".`);
+  }
   for (const rule of rules.filter((r) => r.status === 'active')) {
     const { done, changed } = conditionMet(root, rule, current);
     if (done) {
       rule.status = 'expired';
       rule.invalid_at = new Date().toISOString();
       rule.ended_reason = `condition met: ${endText(rule.ends_when)}`;
+      // What files exist depends on the branch; a merge or a date does not.
+      if (['file_exists', 'file_absent', 'symbol_absent'].includes(rule.ends_when.type)) rule.ended_on = branch;
       saveRule(root, rule);
       notes.push(`${rule.id} has ended (${rule.ended_reason}): "${rule.statement}" no longer applies.`);
       continue;
     }
-    const { moved, missing } = followAnchors(root, rule);
-    if (moved.length) notes.push(`${rule.id} now points at ${moved.map(([a, b]) => `${b} (was ${a})`).join(', ')}.`);
+    const { moved, missing, repointed } = followAnchors(root, rule);
+    if (repointed) notes.push(`${rule.id} now points at ${moved.map(([a, b]) => `${b} (was ${a})`).join(', ')}.`);
     const symbol = rule.symbol && symbolGone(root, rule.symbol);
     // A folder rule stays while anything still matches its globs.
     const inUse = () => { const globs = (rule.scope?.paths || []).map(globToRegex); return trackedFiles(root).some((f) => globs.some((g) => g.test(f))); };
@@ -182,4 +209,4 @@ function proposeRetiring(root) {
   });
 }
 
-module.exports = { refresh, snapshot, conditionMet, proposeRetiring, UNUSED_AFTER };
+module.exports = { symbolGone, refresh, snapshot, conditionMet, proposeRetiring, UNUSED_AFTER };

@@ -60,6 +60,7 @@ test('job 2: a rule for one session ends in the next', () => {
   tools.remember(p.root, { statement: 'Skip the slow tests today', ends_when: { type: 'end_of_session' } });
   p.hook('SessionStart', {}, 's1');
   assert.equal(readRules(p.root)[0].status, 'active');
+  p.hook('SessionEnd', {}, 's1');
   p.hook('SessionStart', {}, 's2');
   assert.equal(readRules(p.root)[0].status, 'expired');
 });
